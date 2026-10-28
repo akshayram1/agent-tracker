@@ -1,0 +1,97 @@
+// One small async interface over two Postgres drivers:
+//   DATABASE_URL set  -> `postgres` against Supabase (or any Postgres)   [hosted]
+//   otherwise         -> PGlite, Postgres compiled to WASM, on disk       [local / tests]
+// Both take $1..$n placeholders, so tracker.mjs has a single SQL dialect.
+//
+//   db.query(sql, params) -> rows[]
+//   db.tx(async (q) => { await q(sql, params); ... })   // q has the same shape as db.query
+
+const SCHEMA = `
+  CREATE TABLE IF NOT EXISTS sessions (
+    id          TEXT PRIMARY KEY,            -- "<agent>:<session>"
+    agent       TEXT NOT NULL,
+    cwd         TEXT,
+    prompt      TEXT,                        -- last user prompt, used to title turns
+    state       TEXT NOT NULL,               -- running | waiting | idle | ended
+    summary     TEXT,                        -- latest action
+    started_at  BIGINT NOT NULL,             -- epoch ms
+    last_at     BIGINT NOT NULL,
+    ended_at    BIGINT
+  );
+
+  -- one calendar block = one turn: prompt (or first activity) until Stop
+  CREATE TABLE IF NOT EXISTS turns (
+    id          BIGSERIAL PRIMARY KEY,
+    session_id  TEXT NOT NULL,
+    started_at  BIGINT NOT NULL,
+    last_at     BIGINT NOT NULL,
+    ended_at    BIGINT,
+    title       TEXT,
+    summary     TEXT,
+    tools       INTEGER NOT NULL DEFAULT 0
+  );
+  CREATE INDEX IF NOT EXISTS turns_session ON turns(session_id, ended_at);
+  CREATE INDEX IF NOT EXISTS turns_started ON turns(started_at);
+
+  -- point-in-time flags shown on the calendar (approval requests)
+  CREATE TABLE IF NOT EXISTS marks (
+    id          BIGSERIAL PRIMARY KEY,
+    session_id  TEXT NOT NULL,
+    kind        TEXT NOT NULL,
+    at          BIGINT NOT NULL,
+    text        TEXT
+  );
+  CREATE INDEX IF NOT EXISTS marks_at ON marks(at);
+
+  -- recent raw payloads, for debugging hooks; pruned in tracker.ingest
+  CREATE TABLE IF NOT EXISTS raw (
+    id    BIGSERIAL PRIMARY KEY,
+    at    BIGINT NOT NULL,
+    body  TEXT NOT NULL
+  );
+
+  -- accounts. Passwords and hook tokens are server-generated (high entropy), so an unsalted
+  -- SHA-256 is enough to store them and lets login work with the password alone.
+  CREATE TABLE IF NOT EXISTS users (
+    id          TEXT PRIMARY KEY,
+    name        TEXT NOT NULL,
+    pass_hash   TEXT UNIQUE,
+    token_hash  TEXT UNIQUE,
+    is_admin    BOOLEAN NOT NULL DEFAULT false,
+    created_at  BIGINT NOT NULL
+  );
+  -- rows written before multi-user support belong to the owner
+  ALTER TABLE sessions ADD COLUMN IF NOT EXISTS user_id TEXT NOT NULL DEFAULT 'owner';
+  ALTER TABLE raw      ADD COLUMN IF NOT EXISTS user_id TEXT NOT NULL DEFAULT 'owner';
+  CREATE INDEX IF NOT EXISTS sessions_user ON sessions(user_id, last_at);
+`;
+
+const INT8 = 20;
+const toNumber = (v) => (v === null ? null : Number(v));
+
+async function openPostgres(url) {
+  const { default: postgres } = await import('postgres');
+  // Supabase's pooler (port 6543, transaction mode) does not support prepared statements.
+  const sql = postgres(url, {
+    prepare: false, max: 1, idle_timeout: 20, connect_timeout: 10, onnotice: () => {},
+    types: { bigint: { to: INT8, from: [INT8], serialize: String, parse: toNumber } },
+  });
+  const wrap = (c) => (text, params = []) => c.unsafe(text, params).then((r) => [...r]);
+  await sql.unsafe(SCHEMA);
+  return { query: wrap(sql), tx: (fn) => sql.begin((t) => fn(wrap(t))), close: () => sql.end() };
+}
+
+async function openPglite(dir) {
+  const { PGlite } = await import('@electric-sql/pglite');
+  const { mkdirSync } = await import('node:fs');
+  if (dir !== 'memory://') mkdirSync(dir, { recursive: true });
+  const pg = new PGlite(dir, { parsers: { [INT8]: toNumber } });
+  await pg.exec(SCHEMA);
+  const wrap = (c) => (text, params = []) => c.query(text, params).then((r) => r.rows);
+  return { query: wrap(pg), tx: (fn) => pg.transaction((t) => fn(wrap(t))), close: () => pg.close() };
+}
+
+/** @param {{url?: string, dir?: string}} opts */
+export function openDb({ url, dir }) {
+  return url ? openPostgres(url) : openPglite(dir || 'memory://');
+}

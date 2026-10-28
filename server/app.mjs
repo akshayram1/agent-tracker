@@ -1,0 +1,264 @@
+// Request handler shared by the local server (server.mjs) and the Vercel function (api/index.mjs).
+import { readFile } from 'node:fs/promises';
+import { extname, join, dirname, normalize as normPath } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { createHmac } from 'node:crypto';
+import { openDb } from './db.mjs';
+import { Tracker } from './tracker.mjs';
+import { Users, OWNER_ID, sha256, safeEqual } from './users.mjs';
+
+const root = join(dirname(fileURLToPath(import.meta.url)), '..');
+const webDir = join(root, 'web');
+const installer = join(root, 'bin', 'agent-cal.sh');
+const MAX_BODY = 32 * 1024;
+const SESSION_MS = 30 * 24 * 3600 * 1000;
+const TYPES = {
+  '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8',
+  '.css': 'text/css; charset=utf-8', '.svg': 'image/svg+xml', '.json': 'application/json',
+};
+
+const env = () => ({
+  databaseUrl: process.env.DATABASE_URL || '',
+  pgliteDir: process.env.AGENT_TRACKER_DB_DIR || join(root, 'data', 'pglite'),
+  ownerToken: process.env.AGENT_TRACKER_TOKEN || '',        // owner's hook token (Bearer)
+  ownerPassword: process.env.AGENT_TRACKER_PASSWORD || '',  // owner's dashboard password
+  ownerName: process.env.AGENT_TRACKER_OWNER_NAME || 'Admin',
+  secret: process.env.AGENT_TRACKER_SECRET || '',           // cookie signing key
+  hosted: Boolean(process.env.VERCEL) || process.env.AGENT_TRACKER_HOSTED === '1',
+});
+
+const err = (status, message) => Object.assign(new Error(message), { status });
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+const escHtml = (s) => String(s).replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
+
+const loginPage = (error = '') => `<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Agent Tracker · Sign in</title>
+<style>
+  :root { color-scheme: light dark; --bg:#f4f3ef; --panel:#fff; --ink:#1b1a18; --muted:#6b6860; --line:#e3e0d8; --accent:#d4683f; --alert:#d23b3b; }
+  @media (prefers-color-scheme: dark) { :root { --bg:#0f0e0d; --panel:#1a1917; --ink:#eeece6; --muted:#9a968c; --line:#2e2c29; --accent:#e8875f; --alert:#f06565; } }
+  * { box-sizing: border-box; }
+  body { margin:0; min-height:100vh; display:grid; place-items:center; padding:16px; color:var(--ink);
+    background: radial-gradient(1200px 500px at 50% -10%, color-mix(in srgb, var(--accent) 16%, transparent), transparent 70%), var(--bg);
+    font:15px/1.5 -apple-system,BlinkMacSystemFont,"Segoe UI",Inter,system-ui,sans-serif; }
+  .card { width:100%; max-width:380px; background:var(--panel); border:1px solid var(--line); border-radius:18px; padding:30px 28px;
+    box-shadow: 0 20px 60px rgba(0,0,0,.12); }
+  .logo { width:40px; height:40px; border-radius:11px; background:linear-gradient(135deg, var(--accent), #b9512c); display:grid; place-items:center; margin-bottom:16px; }
+  h1 { margin:0 0 4px; font-size:21px; letter-spacing:-.02em; } p { margin:0 0 20px; color:var(--muted); font-size:13.5px; }
+  input[type=password] { width:100%; padding:12px 14px; font:inherit; color:var(--ink); background:var(--bg);
+    border:1px solid var(--line); border-radius:10px; letter-spacing:.04em; }
+  input[type=password]:focus { outline:3px solid color-mix(in srgb, var(--accent) 35%, transparent); border-color:var(--accent); }
+  button { margin-top:12px; width:100%; padding:12px; font:inherit; font-weight:650; color:#fff;
+    background:linear-gradient(135deg, var(--accent), #b9512c); border:0; border-radius:10px; cursor:pointer; }
+  button:hover { filter:brightness(1.05); }
+  .err { color:var(--alert); font-size:13px; margin:10px 0 0; }
+  .foot { margin-top:18px; font-size:12px; color:var(--muted); text-align:center; }
+  .sr { position:absolute; left:-9999px; }
+</style></head>
+<body>
+<form class="card" method="post" action="/login">
+  <div class="logo"><svg width="22" height="22" viewBox="0 0 32 32" fill="none" stroke="#fff" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"><path d="M5 21l6-10 5 8 4-5 7 8"/></svg></div>
+  <h1>Agent Tracker</h1>
+  <p>See what Claude Code, Cursor and Codex are doing, and when they need you.</p>
+  <input class="sr" type="text" name="username" value="agent-tracker" autocomplete="username" tabindex="-1" aria-hidden="true">
+  <input type="password" name="password" placeholder="Your access password" autocomplete="current-password" autofocus required>
+  ${error ? `<div class="err" role="alert">${escHtml(error)}</div>` : ''}
+  <button type="submit">Sign in</button>
+  <div class="foot">No password? Ask the person who invited you.</div>
+</form>
+</body></html>`;
+
+function send(res, status, body, headers = {}) {
+  const isObj = typeof body === 'object' && body !== null && !Buffer.isBuffer(body);
+  res.writeHead(status, {
+    'content-type': isObj ? 'application/json; charset=utf-8' : 'text/plain; charset=utf-8',
+    'cache-control': 'no-store',
+    'x-content-type-options': 'nosniff',
+    ...headers,
+  });
+  res.end(isObj ? JSON.stringify(body) : body);
+}
+
+function readBody(req) {
+  return new Promise((resolve, reject) => {
+    // Vercel may have parsed the body already
+    if (req.body !== undefined && req.body !== null) {
+      const raw = typeof req.body === 'string' ? req.body : Buffer.isBuffer(req.body) ? req.body.toString('utf8') : JSON.stringify(req.body);
+      return raw.length > MAX_BODY ? reject(err(413, 'payload too large')) : resolve(raw);
+    }
+    let size = 0, tooBig = false; const chunks = [];
+    req.on('data', (c) => {
+      if (tooBig) return;                       // keep draining so the 413 can be delivered
+      size += c.length;
+      if (size > MAX_BODY) { tooBig = true; chunks.length = 0; return; }
+      chunks.push(c);
+    });
+    req.on('end', () => (tooBig ? reject(err(413, 'payload too large')) : resolve(Buffer.concat(chunks).toString('utf8'))));
+    req.on('error', reject);
+  });
+}
+
+async function readJson(req) {
+  if (req.body && typeof req.body === 'object' && !Buffer.isBuffer(req.body)) return req.body;
+  try { return JSON.parse(await readBody(req) || '{}'); } catch (e) { throw e.status ? e : err(400, 'invalid json'); }
+}
+
+export function createApp() {
+  const cfg = env();
+  const secret = cfg.secret || sha256(`agent-tracker-cookie:${cfg.ownerPassword || 'local-dev'}`);
+  const devOpen = !cfg.hosted && !cfg.ownerPassword;        // local run without a password: no login
+
+  let ready;
+  const services = () => (ready ??= openDb({ url: cfg.databaseUrl, dir: cfg.pgliteDir })
+    .then(async (db) => {
+      const users = new Users(db, cfg);
+      await users.ensureOwner();
+      return { tracker: new Tracker(db), users };
+    })
+    .catch((e) => { ready = undefined; throw e; }));
+
+  // Signed, expiring cookie: "<uid>.<expiry-ms>.<hmac>".
+  const sign = (v) => createHmac('sha256', secret).update(v).digest('base64url');
+  const makeCookie = (uid) => { const v = `${uid}.${Date.now() + SESSION_MS}`; return `${v}.${sign(v)}`; };
+  const setCookie = (req, value, maxAgeS) => {
+    const secure = cfg.hosted || req.headers['x-forwarded-proto'] === 'https';
+    return `at_session=${value}; Path=/; HttpOnly; SameSite=Lax; Max-Age=${maxAgeS}${secure ? '; Secure' : ''}`;
+  };
+  const cookieUid = (req) => {
+    const m = /(?:^|;\s*)at_session=([^;]+)/.exec(req.headers.cookie || '');
+    if (!m) return null;
+    const parts = m[1].split('.');
+    if (parts.length !== 3) return null;
+    const [uid, exp, sig] = parts;
+    return Number(exp) > Date.now() && safeEqual(sig, sign(`${uid}.${exp}`)) ? uid : null;
+  };
+
+  /** The signed-in person for dashboard requests (cookie, or Basic auth for scripts). */
+  async function viewer(req, users) {
+    if (devOpen) return users.get(OWNER_ID);
+    const uid = cookieUid(req);
+    if (uid) return users.get(uid);                          // null once the account is deleted
+    const m = /^Basic\s+(.+)$/i.exec(req.headers.authorization || '');
+    if (m) return users.byPassword(Buffer.from(m[1], 'base64').toString('utf8').split(':').slice(1).join(':'));
+    return null;
+  }
+  /** The account that owns a hook token. */
+  async function tokenUser(req, users) {
+    const tok = (req.headers.authorization || '').replace(/^Bearer\s+/i, '');
+    if (!tok && devOpen) return users.get(OWNER_ID);
+    return users.byToken(tok);
+  }
+
+  const origin = (req) => `${req.headers['x-forwarded-proto'] || (cfg.hosted ? 'https' : 'http')}://${req.headers.host}`;
+  const html = (res, status, body, headers = {}) => send(res, status, body, { 'content-type': TYPES['.html'], ...headers });
+
+  async function serveStatic(res, urlPath) {
+    const file = normPath(join(webDir, urlPath === '/' ? '/index.html' : urlPath));
+    if (!file.startsWith(webDir)) return send(res, 403, 'forbidden');
+    try {
+      send(res, 200, await readFile(file), { 'content-type': TYPES[extname(file)] || 'application/octet-stream' });
+    } catch { send(res, 404, 'not found'); }
+  }
+
+  return async function handle(req, res) {
+    const url = new URL(req.url, `http://${req.headers.host || 'localhost'}`);
+    const path = url.pathname.replace(/\/+$/, '') || '/';
+    try {
+      if (req.method === 'GET' && path === '/healthz') return send(res, 200, { ok: true });
+
+      // the installer has no secrets; the token is passed on the command line
+      if (req.method === 'GET' && path === '/install.sh') {
+        return send(res, 200, await readFile(installer), { 'content-type': 'text/x-shellscript; charset=utf-8' });
+      }
+
+      if (cfg.hosted && !cfg.ownerPassword) return send(res, 503, 'Set AGENT_TRACKER_PASSWORD to enable the dashboard.');
+      const { tracker, users } = await services();
+
+      if (req.method === 'POST' && path === '/events') {
+        const who = await tokenUser(req, users);
+        if (!who) return send(res, 401, { error: 'bad token' });
+        let payload;
+        try { payload = JSON.parse(await readBody(req)); } catch (e) {
+          return send(res, e.status || 400, { error: e.status ? e.message : 'invalid json' });
+        }
+        if (!payload || typeof payload !== 'object') return send(res, 400, { error: 'invalid json' });
+        const session = await tracker.ingest(payload, who.id);
+        return send(res, 202, { ok: true, session });
+      }
+
+      if (path === '/login' && (req.method === 'GET' || req.method === 'POST')) {
+        if (devOpen) return send(res, 303, '', { location: '/' });
+        if (req.method === 'GET') return html(res, 200, loginPage());
+        let form;
+        try {
+          // Vercel pre-parses form bodies into an object; the local server hands us the raw stream
+          form = req.body && typeof req.body === 'object' && !Buffer.isBuffer(req.body)
+            ? new URLSearchParams(req.body) : new URLSearchParams(await readBody(req));
+        } catch (e) { return send(res, e.status || 400, 'bad request'); }
+        const who = await users.byPassword((form.get('password') || '').trim());
+        if (who) return send(res, 303, '', { location: '/', 'set-cookie': setCookie(req, makeCookie(who.id), SESSION_MS / 1000) });
+        await sleep(600);                                        // slow down guessing
+        return html(res, 401, loginPage('That password did not work. Check it and try again.'));
+      }
+      if (path === '/logout') return send(res, 303, '', { location: '/login', 'set-cookie': setCookie(req, '', 0) });
+
+      if (req.method === 'GET' && path === '/api/raw') {
+        const who = await tokenUser(req, users);
+        if (!who) return send(res, 401, { error: 'bad token' });
+        return send(res, 200, await tracker.rawTail(who.id, Number(url.searchParams.get('n')) || 50));
+      }
+
+      const me = await viewer(req, users);
+      if (!me) {
+        // pages go to the login form; API calls get a plain 401 (no browser popup)
+        if (path.startsWith('/api/')) return send(res, 401, { error: 'login required' });
+        return send(res, 303, '', { location: '/login' });
+      }
+
+      if (path.startsWith('/api/')) {
+        // cookie-authenticated writes must be JSON: a cross-site form cannot send that
+        if (req.method !== 'GET' && !/application\/json/i.test(req.headers['content-type'] || '')) {
+          return send(res, 415, { error: 'send application/json' });
+        }
+        if (req.method === 'GET' && path === '/api/me') return send(res, 200, me);
+        if (req.method === 'GET' && path === '/api/sessions') return send(res, 200, await tracker.sessions(me.id));
+        if (req.method === 'GET' && path === '/api/calendar') {
+          const start = Date.parse(url.searchParams.get('start') || '') || Date.now() - 86400_000;
+          const end = Date.parse(url.searchParams.get('end') || '') || Date.now() + 86400_000;
+          return send(res, 200, await tracker.calendar(me.id, start, end));
+        }
+        if (req.method === 'POST' && path === '/api/token') {
+          const token = await users.newToken(me.id);
+          const base = origin(req);
+          return send(res, 200, {
+            token, url: base,
+            command: `curl -fsSL ${base}/install.sh | bash -s -- setup --url ${base} --token ${token}`,
+          });
+        }
+
+        // admin: manage accounts
+        if (path === '/api/users' || path.startsWith('/api/users/')) {
+          if (!me.isAdmin) return send(res, 403, { error: 'admins only' });
+          const id = decodeURIComponent(path.slice('/api/users/'.length));
+          if (req.method === 'GET' && path === '/api/users') return send(res, 200, await users.list());
+          if (req.method === 'POST' && path === '/api/users') {
+            const { name } = await readJson(req);
+            return send(res, 201, { ...(await users.create(name)), url: origin(req) });
+          }
+          if (req.method === 'POST' && path.endsWith('/password')) {
+            return send(res, 200, { password: await users.resetPassword(id.replace(/\/password$/, '')), url: origin(req) });
+          }
+          if (req.method === 'DELETE' && id) { await users.remove(id); return send(res, 200, { ok: true }); }
+        }
+        return send(res, 404, { error: 'not found' });
+      }
+
+      if (req.method !== 'GET') return send(res, 405, 'method not allowed');
+      return serveStatic(res, path);
+    } catch (e) {
+      if (e.status) return send(res, e.status, { error: e.message });
+      console.error(e);
+      send(res, 500, { error: 'internal error' });
+    }
+  };
+}

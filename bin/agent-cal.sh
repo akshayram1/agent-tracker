@@ -1,0 +1,298 @@
+#!/usr/bin/env bash
+# agent-cal.sh — report coding-agent activity (Claude Code, Cursor, Codex) to the agent-tracker hub.
+#
+#   agent-cal.sh setup [--dry-run] [--yes] [--url URL] [--token TOKEN]
+#       one-time: detect installed agents, save hub URL/token, install hooks (existing hooks are kept)
+#   agent-cal.sh event <claude|cursor|codex>     called by the hooks; JSON on stdin; always exits 0
+#   agent-cal.sh status | test | uninstall
+#
+# Hooks call the copy in ~/.agent-tracker/, so moving or deleting this repo never breaks them.
+
+set -u
+
+HOME_DIR="${AGENT_CAL_HOME:-$HOME/.agent-tracker}"
+CONF="$HOME_DIR/config"
+INSTALLED="$HOME_DIR/agent-cal.sh"
+SPOOL="$HOME_DIR/spool.jsonl"
+MARK="agent-cal.sh"                       # identifies our entries inside hook configs
+DEFAULT_URL="http://127.0.0.1:4577"
+
+CLAUDE_FILE="${AGENT_CAL_CLAUDE_FILE:-$HOME/.claude/settings.json}"
+CODEX_FILE="${AGENT_CAL_CODEX_FILE:-$HOME/.codex/hooks.json}"
+CURSOR_FILE="${AGENT_CAL_CURSOR_FILE:-$HOME/.cursor/hooks.json}"
+
+# Hook events per agent. Names are version-dependent: verify against each tool's docs.
+CLAUDE_EVENTS="SessionStart UserPromptSubmit PreToolUse Notification PermissionRequest Stop SessionEnd"
+CODEX_EVENTS="SessionStart UserPromptSubmit PreToolUse Stop"
+CURSOR_EVENTS="beforeSubmitPrompt beforeShellExecution afterFileEdit stop"
+
+# ───────────────────────────── event mode ─────────────────────────────
+
+# Reduce a hook payload to an allowlist of short, redacted fields. Nothing else leaves the machine.
+JQ_REDUCE='
+  def redact:
+      gsub("(?i)(sk-[A-Za-z0-9_-]{10,}|gh[pousr]_[A-Za-z0-9]{20,}|xox[baprs]-[A-Za-z0-9-]{10,}|AKIA[0-9A-Z]{16}|eyJ[A-Za-z0-9_-]{15,}\\.[A-Za-z0-9_.-]{10,}|Bearer +[A-Za-z0-9._~+/=-]{12,})"; "[redacted]")
+    | gsub("(?i)(?<k>(password|passwd|secret|token|api[_-]?key|authorization)[\"'"'"']?[=: ]+)[^ \"'"'"']+"; "\(.k)[redacted]");
+  def txt($n): (. // "") | tostring | redact | gsub("\\s+"; " ") | .[0:$n];
+  {
+    agent: $agent,
+    hook: (.hook_event_name // .hookEventName // .event // .type // ""),
+    session: (.session_id // .sessionId // .conversation_id // .thread_id // .["thread-id"] // .id // "unknown" | tostring),
+    cwd: (.cwd // (.workspace_roots // [] | .[0]) // ""),
+    tool: (.tool_name // "" | tostring | .[0:40]),
+    detail: ((.tool_input.command // .command // .tool_input.file_path // .tool_input.path // .file_path // .tool_input.url // "") | txt(140)),
+    message: (.message | txt(200)),
+    prompt: (if $prompt == "1" then (.prompt | txt(100)) else "" end),
+    ts: (($now | tonumber) * 1000)
+  }'
+
+post_json() {   # $1 = payload; returns curl's status
+  local auth=()
+  [ -n "${AGENT_CAL_TOKEN:-}" ] && auth=(-H "authorization: Bearer $AGENT_CAL_TOKEN")
+  curl -sS -f -m 4 -o /dev/null -X POST "${AGENT_CAL_URL:-$DEFAULT_URL}/events" \
+    -H 'content-type: application/json' ${auth[@]+"${auth[@]}"} --data "$1" 2>/dev/null
+}
+
+flush_spool() {
+  [ -s "$SPOOL" ] || return 0
+  local tmp="$SPOOL.$$" line
+  mv "$SPOOL" "$tmp" 2>/dev/null || return 0
+  while IFS= read -r line; do
+    [ -n "$line" ] || continue
+    post_json "$line" || printf '%s\n' "$line" >>"$SPOOL"
+  done <"$tmp"
+  rm -f "$tmp"
+  [ -f "$SPOOL" ] && [ "$(wc -l <"$SPOOL")" -gt 2000 ] && tail -n 2000 "$SPOOL" >"$SPOOL.t" && mv "$SPOOL.t" "$SPOOL"
+}
+
+cmd_event() {
+  local agent="${1:-}" input
+  [ -n "$agent" ] || exit 0
+  # Codex's `notify` passes the JSON as an argument instead of stdin
+  if [ -n "${2:-}" ]; then input="$2"; else input="$(cat)"; fi
+  # shellcheck disable=SC1090
+  [ -f "$CONF" ] && . "$CONF"
+  command -v jq >/dev/null 2>&1 || exit 0
+
+  local payload
+  payload="$(printf '%s' "$input" | jq -c --arg agent "$agent" --arg now "$(date +%s)" \
+    --arg prompt "${AGENT_CAL_SEND_PROMPT:-1}" "$JQ_REDUCE" 2>/dev/null)" || exit 0
+  [ -n "$payload" ] || exit 0
+
+  local hook session lower
+  hook="$(printf '%s' "$payload" | jq -r '.hook')"
+  session="$(printf '%s' "$payload" | jq -r '.session' | tr -c 'A-Za-z0-9' '_' | cut -c1-60)"
+  lower="$(printf '%s' "$hook" | tr '[:upper:]' '[:lower:]')"
+
+  # heartbeat hooks fire on every tool call: send at most one per 3s per session
+  case "$lower" in
+    pretooluse|posttooluse|beforeshellexecution|aftershellexecution|afterfileedit|beforereadfile)
+      mkdir -p "$HOME_DIR" 2>/dev/null
+      local stamp="$HOME_DIR/.hb-$session" now last=0
+      now="$(date +%s)"
+      [ -f "$stamp" ] && last="$(cat "$stamp" 2>/dev/null || echo 0)"
+      if [ $((now - last)) -lt 3 ]; then respond "$agent" "$lower"; exit 0; fi
+      printf '%s' "$now" >"$stamp" 2>/dev/null
+      ;;
+  esac
+
+  # send in the background so the agent never waits on the network
+  (
+    if post_json "$payload"; then flush_spool
+    else mkdir -p "$HOME_DIR" 2>/dev/null; printf '%s\n' "$payload" >>"$SPOOL"; fi
+  ) >/dev/null 2>&1 &
+  disown 2>/dev/null || true
+
+  respond "$agent" "$lower"
+  exit 0
+}
+
+# Cursor's before* hooks must answer; everything else stays silent.
+respond() {
+  if [ "$1" = "cursor" ]; then
+    case "$2" in before*) printf '{"continue":true,"permission":"allow"}\n' ;; esac
+  fi
+}
+
+# ───────────────────────────── setup mode ─────────────────────────────
+
+DRY=0; YES=0
+say()  { printf '%s\n' "$*"; }
+ask()  { # ask "question" default(y|n) -> 0 for yes
+  [ "$YES" = 1 ] && return 0
+  local def="$2" reply hint="[Y/n]"
+  [ "$def" = n ] && hint="[y/N]"
+  read -r -p "$1 $hint " reply </dev/tty || reply=""
+  reply="${reply:-$def}"
+  case "$reply" in y|Y|yes|YES) return 0 ;; *) return 1 ;; esac
+}
+
+# Merge our hook entries into a JSON config. Keeps every other hook; safe to run repeatedly.
+#   $1 file  $2 style (claude|cursor)  $3 agent  $4 events
+merge_hooks() {
+  local file="$1" style="$2" agent="$3" events="$4"
+  local cmd="'$INSTALLED' event $agent" cur out
+  if [ -f "$file" ]; then cur="$(cat "$file")"; else cur='{}'; fi
+  printf '%s' "$cur" | jq -e . >/dev/null 2>&1 || { say "  ! $file is not valid JSON, skipping"; return 1; }
+  if [ "$style" = claude ]; then
+    out="$(printf '%s' "$cur" | jq --arg cmd "$cmd" --arg mark "$MARK" --arg evs "$events" '
+      .hooks //= {} |
+      reduce ($evs | split(" "))[] as $e (.;
+        .hooks[$e] = ((.hooks[$e] // [])
+          | map(select(((.hooks // []) | any((.command // "") | contains($mark))) | not))
+          + [{hooks: [{type: "command", command: $cmd}]}]))')"
+  else
+    out="$(printf '%s' "$cur" | jq --arg cmd "$cmd" --arg mark "$MARK" --arg evs "$events" '
+      .version //= 1 | .hooks //= {} |
+      reduce ($evs | split(" "))[] as $e (.;
+        .hooks[$e] = ((.hooks[$e] // [])
+          | map(select(((.command // "") | contains($mark)) | not))
+          + [{command: $cmd}]))')"
+  fi
+  [ -n "$out" ] || { say "  ! merge failed for $file"; return 1; }
+  write_config "$file" "$out"
+}
+
+strip_hooks() {   # $1 file  $2 style
+  local file="$1" style="$2" out
+  [ -f "$file" ] || return 0
+  if [ "$style" = claude ]; then
+    out="$(jq --arg mark "$MARK" '
+      if .hooks then .hooks |= (map_values(map(select(((.hooks // []) | any((.command // "") | contains($mark))) | not))) | with_entries(select(.value | length > 0))) else . end' "$file")"
+  else
+    out="$(jq --arg mark "$MARK" '
+      if .hooks then .hooks |= (map_values(map(select(((.command // "") | contains($mark)) | not))) | with_entries(select(.value | length > 0))) else . end' "$file")"
+  fi
+  [ -n "$out" ] && write_config "$file" "$out"
+}
+
+write_config() {   # $1 file  $2 new content; backs up once per run, shows diff on --dry-run
+  local file="$1" new="$2"
+  if [ -f "$file" ] && [ "$(jq -S . "$file" 2>/dev/null)" = "$(printf '%s' "$new" | jq -S .)" ]; then
+    say "  = $file already up to date"; return 0
+  fi
+  if [ "$DRY" = 1 ]; then
+    if [ -f "$file" ]; then
+      say "  ~ would change $file:"
+      diff -u "$file" <(printf '%s\n' "$new" | jq .) | sed 's/^/      /'
+    else
+      say "  ~ would create $file:"
+      printf '%s\n' "$new" | jq . | sed 's/^/      + /'
+    fi
+    return 0
+  fi
+  mkdir -p "$(dirname "$file")"
+  if [ -f "$file" ]; then
+    local bak="$file.bak-agent-tracker-$(date +%Y%m%d-%H%M%S)"
+    cp -p "$file" "$bak" && say "  backup: $bak"
+  fi
+  printf '%s\n' "$new" | jq . >"$file.tmp.$$" && mv "$file.tmp.$$" "$file"
+  say "  + hooks installed in $file"
+}
+
+save_config() {   # $1 url  $2 token
+  [ "$DRY" = 1 ] && { say "  ~ would write $CONF"; return; }
+  mkdir -p "$HOME_DIR" && chmod 700 "$HOME_DIR"
+  umask 077
+  {
+    printf 'AGENT_CAL_URL=%q\n' "$1"
+    printf 'AGENT_CAL_TOKEN=%q\n' "$2"
+    printf 'AGENT_CAL_SEND_PROMPT=%q\n' "${AGENT_CAL_SEND_PROMPT:-1}"
+  } >"$CONF"
+  chmod 600 "$CONF"
+  say "  + saved $CONF"
+}
+
+install_self() {   # $1 = hub url (used when this script was piped in from curl)
+  [ "$DRY" = 1 ] && { say "  ~ would copy this script to $INSTALLED"; return; }
+  mkdir -p "$HOME_DIR"
+  local src="${BASH_SOURCE[0]:-}"
+  if [ -n "$src" ] && [ -f "$src" ]; then
+    local me; me="$(cd "$(dirname "$src")" && pwd)/$(basename "$src")"
+    [ "$me" = "$INSTALLED" ] || cp "$me" "$INSTALLED"
+  else
+    curl -fsSL -m 20 "$1/install.sh" -o "$INSTALLED.tmp" && mv "$INSTALLED.tmp" "$INSTALLED" \
+      || { say "  ! could not download $1/install.sh"; exit 1; }
+  fi
+  chmod 755 "$INSTALLED"
+  say "  + installed $INSTALLED"
+}
+
+cmd_setup() {
+  local url="" token="" have_url=0 have_token=0
+  while [ $# -gt 0 ]; do
+    case "$1" in
+      --dry-run) DRY=1 ;; --yes|-y) YES=1 ;;
+      --url) url="$2"; have_url=1; shift ;; --token) token="$2"; have_token=1; shift ;;
+      *) say "unknown option: $1"; exit 2 ;;
+    esac; shift
+  done
+  for b in jq curl; do command -v "$b" >/dev/null 2>&1 || { say "missing dependency: $b"; exit 1; }; done
+  [ "$DRY" = 1 ] && say "(dry run: nothing will be written)"
+
+  say "Detecting agents…"
+  local have_claude=0 have_cursor=0 have_codex=0
+  { [ -d "$HOME/.claude" ] || command -v claude >/dev/null 2>&1; } && have_claude=1
+  { [ -d "$HOME/.cursor" ] || [ -d /Applications/Cursor.app ]; } && have_cursor=1
+  { [ -d "$HOME/.codex" ]  || command -v codex  >/dev/null 2>&1; } && have_codex=1
+  say "  Claude Code: $([ $have_claude = 1 ] && echo found || echo not found)"
+  say "  Cursor:      $([ $have_cursor = 1 ] && echo found || echo not found)"
+  say "  Codex:       $([ $have_codex  = 1 ] && echo found || echo not found)"
+
+  [ -f "$CONF" ] && . "$CONF"
+  if [ $have_url = 0 ]; then
+    if [ "$YES" = 1 ]; then url="${AGENT_CAL_URL:-$DEFAULT_URL}"
+    else read -r -p "Hub URL [${AGENT_CAL_URL:-$DEFAULT_URL}]: " url </dev/tty || url=""; url="${url:-${AGENT_CAL_URL:-$DEFAULT_URL}}"; fi
+  fi
+  url="${url%/}"
+  if [ $have_token = 0 ]; then
+    if [ "$YES" = 1 ]; then token="${AGENT_CAL_TOKEN:-}"
+    else
+      read -r -s -p "Hub token (Enter to keep current / none for local): " token </dev/tty || token=""; echo
+      token="${token:-${AGENT_CAL_TOKEN:-}}"
+    fi
+  fi
+  save_config "$url" "$token"
+  install_self "$url"
+
+  if [ $have_claude = 1 ] && ask "Install Claude Code hooks into $CLAUDE_FILE?" y; then merge_hooks "$CLAUDE_FILE" claude claude "$CLAUDE_EVENTS"; fi
+  if [ $have_cursor = 1 ] && ask "Install Cursor hooks into $CURSOR_FILE?" y; then merge_hooks "$CURSOR_FILE" cursor cursor "$CURSOR_EVENTS"; fi
+  if [ $have_codex  = 1 ] && ask "Install Codex hooks into $CODEX_FILE?" y; then merge_hooks "$CODEX_FILE" claude codex "$CODEX_EVENTS"; fi
+
+  say ""
+  say "Done. Start a new agent session (existing ones keep their old hook config) and open $url"
+  say "Check with: $INSTALLED status"
+}
+
+cmd_uninstall() {
+  [ "${1:-}" = "--dry-run" ] && DRY=1
+  strip_hooks "$CLAUDE_FILE" claude; strip_hooks "$CODEX_FILE" claude; strip_hooks "$CURSOR_FILE" cursor
+  say "Removed agent-cal hooks. Config and spool remain in $HOME_DIR (delete the folder to wipe them)."
+}
+
+cmd_status() {
+  [ -f "$CONF" ] && . "$CONF"
+  say "hub:    ${AGENT_CAL_URL:-$DEFAULT_URL}   token: $([ -n "${AGENT_CAL_TOKEN:-}" ] && echo set || echo none)"
+  for f in "$CLAUDE_FILE" "$CODEX_FILE" "$CURSOR_FILE"; do
+    if [ -f "$f" ] && grep -q "$MARK" "$f"; then say "hooks:  installed in $f"; else say "hooks:  not installed in $f"; fi
+  done
+  say "spool:  $([ -s "$SPOOL" ] && echo "$(wc -l <"$SPOOL" | tr -d ' ') queued events" || echo empty)"
+  if curl -sS -f -m 4 -o /dev/null "${AGENT_CAL_URL:-$DEFAULT_URL}/healthz" 2>/dev/null; then say "server: reachable"; else say "server: NOT reachable"; fi
+}
+
+cmd_test() {
+  [ -f "$CONF" ] && . "$CONF"
+  local p
+  p="$(jq -cn --argjson ts "$(($(date +%s) * 1000))" --arg cwd "$PWD" \
+    '{agent:"claude",hook:"UserPromptSubmit",session:"agent-cal-test",cwd:$cwd,prompt:"agent-cal.sh test",ts:$ts}')"
+  if post_json "$p"; then say "sent a test event; look for 'agent-cal-test' on the dashboard"; else say "failed to reach ${AGENT_CAL_URL:-$DEFAULT_URL} (check URL/token)"; exit 1; fi
+}
+
+case "${1:-}" in
+  event)     shift; cmd_event "$@" ;;
+  setup)     shift; cmd_setup "$@" ;;
+  uninstall) shift; cmd_uninstall "$@" ;;
+  status)    cmd_status ;;
+  test)      cmd_test ;;
+  *) echo "usage: agent-cal.sh setup [--url URL --token TOKEN] | event <agent> | status | test | uninstall"; exit 2 ;;
+esac

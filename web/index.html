@@ -1,0 +1,691 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Agent Tracker</title>
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='8' fill='%23d4683f'/%3E%3Cpath d='M5 21l6-10 5 8 4-5 7 8' fill='none' stroke='white' stroke-width='3' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E">
+<style>
+  :root {
+    color-scheme: light dark;
+    --bg: #f4f3ef; --panel: #ffffff; --ink: #1b1a18; --muted: #6b6860; --line: #e3e0d8; --soft: #efede7;
+    --accent: #d4683f; --accent-2: #b9512c;
+    --claude: #d4683f; --cursor: #3b6fe0; --codex: #22a06b; --other: #7a6fa8;
+    --alert: #d93b3b; --ok: #1f9d63; --warn: #b9800f;
+    --shadow: 0 1px 2px rgba(20,18,15,.05), 0 8px 24px rgba(20,18,15,.06);
+    --fc-border-color: var(--line); --fc-page-bg-color: var(--panel);
+    --fc-neutral-bg-color: var(--soft); --fc-today-bg-color: rgba(212,104,63,.06);
+    --fc-now-indicator-color: var(--alert);
+    --lab: 240px;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root {
+      --bg: #0f0e0d; --panel: #1a1917; --ink: #eeece6; --muted: #9a968c; --line: #2e2c29; --soft: #23221f;
+      --accent: #e8875f; --accent-2: #c9663f;
+      --claude: #e8875f; --cursor: #6f9bf5; --codex: #3fc489; --other: #a498d0;
+      --alert: #f06565; --ok: #3fc489; --warn: #e0b04a;
+      --shadow: 0 1px 2px rgba(0,0,0,.3), 0 10px 30px rgba(0,0,0,.25);
+      --fc-today-bg-color: rgba(232,135,95,.08);
+    }
+  }
+  * { box-sizing: border-box; }
+  html, body { height: 100%; }
+  body { margin: 0; color: var(--ink); display: flex; flex-direction: column;
+    background: radial-gradient(1100px 380px at 15% -12%, color-mix(in srgb, var(--accent) 12%, transparent), transparent 70%), var(--bg);
+    font: 14px/1.45 -apple-system, BlinkMacSystemFont, "Segoe UI", Inter, system-ui, sans-serif; -webkit-font-smoothing: antialiased; }
+  button { font: inherit; color: inherit; }
+  code, .mono { font-family: ui-monospace, "SF Mono", Menlo, monospace; }
+
+  /* header */
+  header { position: sticky; top: 0; z-index: 10; display: flex; align-items: center; gap: 14px; padding: 12px 22px; flex-wrap: wrap;
+    background: color-mix(in srgb, var(--bg) 78%, transparent); backdrop-filter: blur(12px); -webkit-backdrop-filter: blur(12px);
+    border-bottom: 1px solid color-mix(in srgb, var(--line) 70%, transparent); }
+  .brand { display: flex; align-items: center; gap: 10px; }
+  .logo { width: 30px; height: 30px; border-radius: 9px; background: linear-gradient(135deg, var(--accent), var(--accent-2)); display: grid; place-items: center;
+    box-shadow: 0 4px 14px color-mix(in srgb, var(--accent) 40%, transparent); }
+  .logo svg { width: 17px; height: 17px; }
+  h1 { font-size: 16px; margin: 0; font-weight: 700; letter-spacing: -.015em; }
+  .grow { flex: 1; }
+  .seg { display: inline-flex; background: var(--soft); border: 1px solid var(--line); border-radius: 10px; padding: 3px; gap: 2px; }
+  .seg button { border: 0; background: none; padding: 5px 12px; border-radius: 7px; cursor: pointer; color: var(--muted); font-size: 13px; font-weight: 500; }
+  .seg button[aria-pressed="true"] { background: var(--panel); color: var(--ink); font-weight: 650; box-shadow: 0 1px 3px rgba(0,0,0,.12); }
+  .conn { display: flex; align-items: center; gap: 7px; color: var(--muted); font-size: 12px; font-variant-numeric: tabular-nums; }
+  .dot { width: 8px; height: 8px; border-radius: 50%; background: var(--muted); }
+  .dot.live { background: var(--ok); box-shadow: 0 0 0 3px color-mix(in srgb, var(--ok) 22%, transparent); }
+  .dot.down { background: var(--alert); }
+  .btn { display: inline-flex; align-items: center; gap: 6px; border: 1px solid var(--line); background: var(--panel); border-radius: 9px;
+    padding: 6px 12px; cursor: pointer; font-size: 13px; font-weight: 550; white-space: nowrap; }
+  .btn:hover { background: var(--soft); }
+  .btn:disabled { opacity: .5; cursor: default; }
+  .btn.primary { background: linear-gradient(135deg, var(--accent), var(--accent-2)); color: #fff; border-color: transparent;
+    box-shadow: 0 4px 14px color-mix(in srgb, var(--accent) 30%, transparent); }
+  .btn.primary:hover { filter: brightness(1.06); }
+  .btn.danger { color: var(--alert); }
+  .me { position: relative; }
+  .avatar { width: 32px; height: 32px; border-radius: 50%; border: 1px solid var(--line); background: var(--soft); cursor: pointer;
+    display: grid; place-items: center; font-weight: 700; font-size: 13px; }
+  .menu { position: absolute; right: 0; top: 40px; min-width: 210px; background: var(--panel); border: 1px solid var(--line); border-radius: 12px;
+    box-shadow: var(--shadow); padding: 6px; z-index: 30; }
+  .menu .who { padding: 8px 10px 10px; border-bottom: 1px solid var(--line); margin-bottom: 4px; }
+  .menu .who b { display: block; } .menu .who span { color: var(--muted); font-size: 12px; }
+  .menu button, .menu a { display: block; width: 100%; text-align: left; padding: 8px 10px; border: 0; background: none; border-radius: 8px;
+    cursor: pointer; color: var(--ink); text-decoration: none; font-size: 13.5px; }
+  .menu button:hover, .menu a:hover { background: var(--soft); }
+
+  /* stat tiles */
+  .stats { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 14px; padding: 18px 22px 16px; }
+  .stat { position: relative; overflow: hidden; background: var(--panel); border: 1px solid var(--line); border-radius: 14px; padding: 14px 16px; min-width: 0; box-shadow: var(--shadow); }
+  .stat::before { content: ""; position: absolute; inset: 0 auto 0 0; width: 3px; background: var(--c, var(--line)); }
+  .stat .k { display: flex; align-items: center; gap: 7px; font-size: 11px; text-transform: uppercase; letter-spacing: .08em; color: var(--muted); font-weight: 650; }
+  .stat .k svg { width: 14px; height: 14px; color: var(--c, var(--muted)); }
+  .stat .v { font-size: 28px; font-weight: 700; letter-spacing: -.03em; line-height: 1.15; margin-top: 4px; font-variant-numeric: tabular-nums; }
+  .stat .s { font-size: 12px; color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; margin-top: 1px; }
+  .stat.alert { border-color: color-mix(in srgb, var(--alert) 55%, var(--line)); background: color-mix(in srgb, var(--alert) 7%, var(--panel)); }
+  .stat.alert .v { color: var(--alert); }
+
+  main { flex: 1; min-height: 0; display: grid; grid-template-columns: minmax(0, 1fr); gap: 14px; padding: 0 22px 22px; }
+  main[data-view="calendar"] { grid-template-columns: 290px minmax(0, 1fr); }
+  .card { background: var(--panel); border: 1px solid var(--line); border-radius: 14px; min-width: 0; box-shadow: var(--shadow); }
+  [hidden] { display: none !important; }
+
+  /* sessions list (calendar view) */
+  aside { align-self: start; overflow: hidden; }
+  aside h2 { font-size: 11px; text-transform: uppercase; letter-spacing: .08em; color: var(--muted); margin: 0; padding: 14px 16px 8px; font-weight: 650; }
+  .sess { padding: 10px 16px; border-top: 1px solid var(--line); }
+  .sess.waiting { background: color-mix(in srgb, var(--alert) 7%, var(--panel)); }
+  .sess .top { display: flex; align-items: center; gap: 8px; }
+  .ag { width: 9px; height: 9px; border-radius: 3px; flex: none; }
+  .agi { width: 26px; height: 26px; border-radius: 8px; flex: none; display: grid; place-items: center; color: #fff; font-size: 12px; font-weight: 800; }
+  .nm { font-weight: 650; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .sub { color: var(--muted); font-size: 12px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .badge { margin-left: auto; font-size: 11px; padding: 1px 8px; border-radius: 999px; flex: none; border: 1px solid var(--line); color: var(--muted); white-space: nowrap; }
+  .badge.running { color: var(--ok); border-color: color-mix(in srgb, var(--ok) 40%, var(--line)); }
+  .badge.waiting { color: #fff; background: var(--alert); border-color: var(--alert); font-weight: 650; }
+  .badge.stale { color: var(--warn); }
+  .empty { padding: 28px 18px; color: var(--muted); font-size: 13px; text-align: center; }
+
+  /* timeline */
+  .tl-bar { display: flex; align-items: center; gap: 10px; padding: 12px 14px; border-bottom: 1px solid var(--line); flex-wrap: wrap; }
+  .when { color: var(--muted); font-size: 12px; font-variant-numeric: tabular-nums; }
+  .tl { position: relative; overflow: hidden; }
+  .axis, .row { display: grid; grid-template-columns: var(--lab) minmax(0, 1fr); }
+  .axis { height: 32px; border-bottom: 1px solid var(--line); background: var(--soft); }
+  .axis .track { position: relative; }
+  .tick-l { position: absolute; top: 8px; transform: translateX(-50%); font-size: 11px; color: var(--muted); white-space: nowrap; font-variant-numeric: tabular-nums; font-weight: 550; }
+  .row { min-height: 64px; border-bottom: 1px solid var(--line); transition: background .15s; }
+  .row:hover { background: color-mix(in srgb, var(--soft) 50%, transparent); }
+  .row.waiting .lab { background: color-mix(in srgb, var(--alert) 7%, var(--panel)); }
+  .lab { padding: 10px 14px; display: flex; gap: 10px; align-items: center; min-width: 0; border-right: 1px solid var(--line); }
+  .lab .txt { min-width: 0; display: flex; flex-direction: column; gap: 1px; }
+  .track { position: relative; }
+  .lines { position: absolute; top: 0; bottom: 0; left: var(--lab); right: 0; pointer-events: none; }
+  .vline { position: absolute; top: 32px; bottom: 0; width: 1px; background: var(--line); opacity: .7; }
+  .nowline { position: absolute; top: 0; bottom: 0; width: 2px; background: var(--alert); z-index: 4; }
+  .nowline span { position: absolute; top: 4px; left: 6px; font-size: 10px; font-weight: 800; color: var(--alert); letter-spacing: .06em; }
+  .blk { position: absolute; top: 16px; height: 32px; min-width: 8px; border: 0; border-radius: 8px; cursor: pointer; color: #fff;
+    font-size: 11.5px; font-weight: 650; text-align: left; padding: 0 9px; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; z-index: 2;
+    box-shadow: inset 0 -2px 0 rgba(0,0,0,.12); }
+  .blk:hover { filter: brightness(1.1); }
+  .blk.claude { background: linear-gradient(180deg, color-mix(in srgb, var(--claude) 88%, #fff), var(--claude)); }
+  .blk.cursor { background: linear-gradient(180deg, color-mix(in srgb, var(--cursor) 88%, #fff), var(--cursor)); }
+  .blk.codex  { background: linear-gradient(180deg, color-mix(in srgb, var(--codex) 88%, #fff), var(--codex)); }
+  .blk.other  { background: var(--other); }
+  .blk.stale { opacity: .45; }
+  .blk.live { box-shadow: 0 0 0 2px var(--panel), 0 0 0 4px var(--ok); animation: glow 2s ease-in-out infinite; }
+  @keyframes glow { 50% { box-shadow: 0 0 0 2px var(--panel), 0 0 0 7px color-mix(in srgb, var(--ok) 40%, transparent); } }
+  .mk { position: absolute; top: 3px; width: 20px; height: 20px; margin-left: -10px; border-radius: 50%; border: 2px solid var(--panel);
+    background: var(--alert); color: #fff; font-size: 11px; font-weight: 800; cursor: pointer; z-index: 3; display: grid; place-items: center; padding: 0; }
+  .mk.done { background: var(--muted); }
+  .mk.pending { animation: ring 1.6s ease-out infinite; }
+  @keyframes ring { 0% { box-shadow: 0 0 0 0 color-mix(in srgb, var(--alert) 55%, transparent); } 100% { box-shadow: 0 0 0 12px transparent; } }
+  @media (prefers-reduced-motion: reduce) { .blk.live, .mk.pending { animation: none; } }
+  .st { font-weight: 650; } .st.waiting { color: var(--alert); } .st.running { color: var(--ok); }
+  .legend { display: flex; gap: 16px; flex-wrap: wrap; padding: 11px 14px; border-top: 1px solid var(--line); color: var(--muted); font-size: 12px; }
+  .legend i { display: inline-block; width: 10px; height: 10px; border-radius: 3px; margin-right: 6px; vertical-align: -1px; }
+
+  /* onboarding */
+  .onboard { padding: 34px 28px; display: grid; grid-template-columns: 1.1fr 1fr; gap: 28px; align-items: center; }
+  .onboard h2 { margin: 0 0 8px; font-size: 22px; letter-spacing: -.02em; }
+  .onboard p { margin: 0 0 18px; color: var(--muted); }
+  .steps { list-style: none; margin: 0; padding: 0; display: grid; gap: 12px; }
+  .steps li { display: flex; gap: 12px; align-items: flex-start; }
+  .steps .n { width: 26px; height: 26px; border-radius: 50%; background: color-mix(in srgb, var(--accent) 15%, var(--panel)); color: var(--accent);
+    font-weight: 750; display: grid; place-items: center; flex: none; font-size: 13px; }
+  .steps b { display: block; } .steps span { color: var(--muted); font-size: 13px; }
+  .preview { border: 1px dashed var(--line); border-radius: 12px; padding: 16px; display: grid; gap: 10px; }
+  .preview .pbar { height: 26px; border-radius: 7px; opacity: .85; }
+
+  /* calendar */
+  .cal { padding: 14px; }
+  .fc { font-size: 13px; }
+  .fc .fc-toolbar-title { font-size: 16px; font-weight: 700; }
+  .fc .fc-button { background: var(--panel); color: var(--ink); border: 1px solid var(--line); box-shadow: none; text-transform: none; }
+  .fc .fc-button:hover { background: var(--soft); color: var(--ink); }
+  .fc .fc-button-primary:not(:disabled).fc-button-active { background: var(--ink); color: var(--panel); border-color: var(--ink); }
+  .fc-theme-standard td, .fc-theme-standard th, .fc-theme-standard .fc-scrollgrid { border-color: var(--line); }
+  .fc .fc-timegrid-slot-label, .fc .fc-col-header-cell-cushion, .fc .fc-list-day-text, .fc .fc-list-day-side-text { color: var(--muted); font-weight: 500; text-decoration: none; }
+  .fc-event { border: 0; border-radius: 6px; cursor: pointer; }
+  .fc-event, .fc-event .fc-event-main, .fc-event .fc-event-title, .fc-event .fc-event-time { color: #fff; }
+  .fc-list-event .fc-event-title { color: var(--ink); }
+  .ev-claude { background: var(--claude); } .ev-cursor { background: var(--cursor); }
+  .ev-codex { background: var(--codex); } .ev-other { background: var(--other); }
+  .ev-stale { opacity: .55; } .ev-live { box-shadow: 0 0 0 2px var(--ok); }
+  .ev-approval { background: var(--alert); } .ev-approval.done { background: var(--muted); }
+
+  /* details popover */
+  #detail { position: fixed; right: 22px; bottom: 22px; width: min(380px, calc(100vw - 32px)); padding: 16px 18px; z-index: 20; }
+  #detail h3 { margin: 0 28px 10px 0; font-size: 14px; }
+  #detail dl { margin: 0; display: grid; grid-template-columns: 86px minmax(0, 1fr); gap: 6px 10px; font-size: 12.5px; }
+  #detail dt { color: var(--muted); } #detail dd { margin: 0; word-break: break-word; }
+  .x { position: absolute; top: 10px; right: 12px; background: none; border: 0; color: var(--muted); font-size: 20px; cursor: pointer; line-height: 1; }
+
+  /* dialogs */
+  dialog { border: 1px solid var(--line); border-radius: 16px; padding: 0; width: min(560px, calc(100vw - 32px)); background: var(--panel); color: var(--ink);
+    box-shadow: 0 30px 80px rgba(0,0,0,.35); }
+  dialog::backdrop { background: rgba(10,9,8,.5); backdrop-filter: blur(3px); }
+  .dlg-h { display: flex; align-items: center; justify-content: space-between; padding: 18px 20px 6px; }
+  .dlg-h h3 { margin: 0; font-size: 17px; letter-spacing: -.01em; }
+  .dlg-b { padding: 6px 20px 20px; }
+  .dlg-b p { color: var(--muted); margin: 0 0 14px; font-size: 13.5px; }
+  .codebox { position: relative; background: #121110; color: #f3efe7; border-radius: 10px; padding: 14px 14px 14px 14px; font-size: 12.5px;
+    line-height: 1.55; overflow-wrap: anywhere; white-space: pre-wrap; border: 1px solid #2a2825; padding-right: 64px; }
+  .codebox .copy { position: absolute; top: 8px; right: 8px; background: #2a2825; color: #f3efe7; border: 1px solid #3a3733; border-radius: 7px;
+    padding: 3px 9px; font-size: 12px; cursor: pointer; }
+  .note { font-size: 12.5px; color: var(--muted); margin-top: 10px; }
+  .note.warn { color: var(--warn); }
+  .row-form { display: flex; gap: 8px; }
+  .row-form input { flex: 1; padding: 9px 12px; border: 1px solid var(--line); border-radius: 9px; background: var(--bg); color: var(--ink); font: inherit; }
+  .row-form input:focus { outline: 3px solid color-mix(in srgb, var(--accent) 30%, transparent); border-color: var(--accent); }
+  table.users { width: 100%; border-collapse: collapse; margin-top: 16px; font-size: 13px; }
+  table.users th { text-align: left; color: var(--muted); font-weight: 600; font-size: 11.5px; text-transform: uppercase; letter-spacing: .05em; padding: 6px 6px; border-bottom: 1px solid var(--line); }
+  table.users td { padding: 9px 6px; border-bottom: 1px solid var(--line); vertical-align: middle; }
+  table.users td:last-child { text-align: right; white-space: nowrap; }
+  .pill { font-size: 11px; padding: 1px 8px; border-radius: 999px; border: 1px solid var(--line); color: var(--muted); }
+  .pill.on { color: var(--ok); border-color: color-mix(in srgb, var(--ok) 40%, var(--line)); }
+  .toast { position: fixed; left: 50%; bottom: 24px; transform: translateX(-50%); background: var(--ink); color: var(--panel); padding: 9px 16px;
+    border-radius: 999px; font-size: 13px; font-weight: 600; z-index: 100; box-shadow: var(--shadow); }
+
+  @media (max-width: 860px) {
+    :root { --lab: 132px; }
+    header { padding: 10px 16px; }
+    .stats { grid-template-columns: repeat(2, minmax(0, 1fr)); padding: 14px 16px 12px; gap: 10px; }
+    .stat .v { font-size: 24px; }
+    main { padding: 0 16px 16px; }
+    main[data-view="calendar"] { grid-template-columns: minmax(0, 1fr); }
+    .lab { padding: 8px 10px; } .lab .agi { display: none; } .lab .task { display: none; }
+    .tick-l:nth-child(even) { display: none; }
+    .onboard { grid-template-columns: 1fr; padding: 24px 18px; } .preview { display: none; }
+    #detail { right: 16px; left: 16px; width: auto; bottom: 16px; }
+    .conn span:last-child { display: none; }
+  }
+</style>
+</head>
+<body>
+<header>
+  <div class="brand">
+    <span class="logo"><svg viewBox="0 0 32 32" fill="none" stroke="#fff" stroke-width="3.2" stroke-linecap="round" stroke-linejoin="round"><path d="M5 21l6-10 5 8 4-5 7 8"/></svg></span>
+    <h1>Agent Tracker</h1>
+  </div>
+  <div class="seg" role="group" aria-label="View">
+    <button id="vTimeline" aria-pressed="true">Timeline</button>
+    <button id="vCalendar" aria-pressed="false">Calendar</button>
+  </div>
+  <div class="grow"></div>
+  <div class="conn"><span class="dot" id="dot"></span><span id="connText">connecting…</span></div>
+  <button class="btn primary" id="connectBtn">Connect your Mac</button>
+  <div class="me">
+    <button class="avatar" id="avatar" aria-haspopup="menu" aria-expanded="false" aria-label="Account">·</button>
+    <div class="menu" id="menu" role="menu" hidden>
+      <div class="who"><b id="meName">—</b><span id="meRole"></span></div>
+      <button role="menuitem" id="mConnect">Connect a Mac</button>
+      <button role="menuitem" id="mUsers" hidden>Manage users</button>
+      <a role="menuitem" href="/logout">Sign out</a>
+    </div>
+  </div>
+</header>
+
+<section class="stats" id="stats" aria-label="Summary"></section>
+
+<main id="main" data-view="timeline">
+  <aside class="card" id="side" hidden><h2>Sessions</h2><div id="sessions"></div></aside>
+
+  <section class="card" id="tlCard">
+    <div class="tl-bar" id="tlBar">
+      <div class="seg" role="group" aria-label="Time range" id="ranges"></div>
+      <button class="btn" id="back" aria-label="Earlier">‹</button>
+      <button class="btn" id="fwd" aria-label="Later">›</button>
+      <button class="btn" id="now">Now</button>
+      <span class="when" id="when"></span>
+    </div>
+    <div class="tl" id="tl"></div>
+    <div class="legend" id="legend">
+      <span><i style="background:var(--claude)"></i>Claude Code</span>
+      <span><i style="background:var(--cursor)"></i>Cursor</span>
+      <span><i style="background:var(--codex)"></i>Codex</span>
+      <span><i style="background:var(--alert);border-radius:50%"></i>Needs approval</span>
+      <span>Each bar is one turn (prompt → done). Ringed bars are running now.</span>
+    </div>
+  </section>
+
+  <section class="card cal" id="calCard" hidden><div id="calendar"></div></section>
+</main>
+
+<div id="detail" class="card" role="dialog" aria-label="Details" hidden><button class="x" id="closeDetail" aria-label="Close">×</button><div id="detailBody"></div></div>
+
+<dialog id="dlgConnect" aria-labelledby="dcT">
+  <div class="dlg-h"><h3 id="dcT">Connect your Mac</h3><button class="x" style="position:static" data-close aria-label="Close">×</button></div>
+  <div class="dlg-b">
+    <p>Run one command in Terminal. It finds Claude Code, Cursor and Codex on your Mac, adds a small hook to each (your existing settings are kept and backed up), and starts reporting here.</p>
+    <div id="dcBody"><button class="btn primary" id="genToken">Generate my install command</button>
+      <div class="note">Generating a new command disconnects any Mac that used an older one.</div></div>
+  </div>
+</dialog>
+
+<dialog id="dlgUsers" aria-labelledby="duT">
+  <div class="dlg-h"><h3 id="duT">Users</h3><button class="x" style="position:static" data-close aria-label="Close">×</button></div>
+  <div class="dlg-b">
+    <p>Each person gets their own auto-generated password and sees only their own agents.</p>
+    <form class="row-form" id="addUser"><input id="newName" placeholder="Name, e.g. Priya (investor)" maxlength="60" required><button class="btn primary">Add user</button></form>
+    <div id="invite"></div>
+    <table class="users"><thead><tr><th>Name</th><th>Mac</th><th>Last active</th><th></th></tr></thead><tbody id="userRows"></tbody></table>
+  </div>
+</dialog>
+
+<script src="https://cdn.jsdelivr.net/npm/fullcalendar@6.1.15/index.global.min.js"></script>
+<script>
+const LABEL = { claude: 'Claude', cursor: 'Cursor', codex: 'Codex' };
+const GLYPH = { claude: 'C', cursor: 'Cu', codex: 'Cx' };
+const $ = (id) => document.getElementById(id);
+const esc = (s) => String(s ?? '').replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
+const agentClass = (a) => ['claude', 'cursor', 'codex'].includes(a) ? a : 'other';
+const store = {
+  get(k, d) { try { return localStorage.getItem(k) ?? d; } catch { return d; } },
+  set(k, v) { try { localStorage.setItem(k, v); } catch {} },
+};
+const H = 3600e3;
+const fmtTime = (ms, mins = true) => new Date(ms).toLocaleTimeString([], { hour: 'numeric', minute: mins ? '2-digit' : undefined });
+const fmtDur = (ms) => {
+  const m = Math.max(1, Math.round(ms / 60000));
+  return m < 60 ? `${m} min` : `${Math.floor(m / 60)}h ${m % 60 ? (m % 60) + 'm' : ''}`.trim();
+};
+const ago = (ms) => {
+  if (!ms) return 'never';
+  const s = Math.max(0, Math.round((Date.now() - ms) / 1000));
+  if (s < 60) return `${s}s ago`; if (s < 3600) return `${Math.round(s / 60)}m ago`;
+  if (s < 86400) return `${Math.round(s / 3600)}h ago`; return `${Math.round(s / 86400)}d ago`;
+};
+function toast(msg) {
+  const t = document.createElement('div'); t.className = 'toast'; t.textContent = msg; document.body.append(t);
+  setTimeout(() => t.remove(), 1800);
+}
+async function copy(text) {
+  try { await navigator.clipboard.writeText(text); toast('Copied'); }
+  catch { prompt('Copy this:', text); }
+}
+async function api(path, { method = 'GET', body } = {}) {
+  const r = await fetch(path, {
+    method, credentials: 'same-origin',
+    headers: body !== undefined || method !== 'GET' ? { 'content-type': 'application/json' } : undefined,
+    body: body !== undefined ? JSON.stringify(body) : undefined,
+  });
+  if (r.status === 401 || (r.redirected && r.url.includes('/login'))) { location.href = '/login'; throw new Error('login'); }
+  const data = await r.json().catch(() => ({}));
+  if (!r.ok) throw new Error(data.error || `${path} ${r.status}`);
+  return data;
+}
+const codebox = (text) => `<div class="codebox mono"><button class="copy" data-copy="${esc(text)}">Copy</button>${esc(text)}</div>`;
+document.addEventListener('click', (e) => { const b = e.target.closest('[data-copy]'); if (b) copy(b.dataset.copy); });
+
+/* ───────── state ───────── */
+let me = null;
+let view = store.get('view', 'timeline');
+let rangeMs = Number(store.get('range', 6 * H)) || 6 * H;
+let anchorEnd = null;            // null = follow "now"
+let sessions = [], events = [], today = [];
+let everHadData = false;
+const RANGES = [[1, '1h'], [3, '3h'], [6, '6h'], [12, '12h'], [24, '24h']];
+const win = () => { const end = anchorEnd ?? Date.now() + rangeMs * 0.04; return { start: end - rangeMs, end }; };
+
+const ICONS = {
+  alert: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round"><path d="M12 8v5M12 17h.01"/><circle cx="12" cy="12" r="9"/></svg>',
+  run: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M7 5l11 7-11 7z"/></svg>',
+  turns: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round"><path d="M4 7h11M4 12h16M4 17h8"/></svg>',
+  clock: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></svg>',
+};
+
+/* ───────── stats ───────── */
+function renderStats() {
+  const waiting = sessions.filter((s) => s.state === 'waiting');
+  const running = sessions.filter((s) => s.state === 'running');
+  const t0 = new Date(); t0.setHours(0, 0, 0, 0);
+  const now = Date.now();
+  const turns = today.filter((e) => e.extendedProps.kind === 'turn');
+  const active = turns.reduce((n, e) => n + Math.max(0, Math.min(+new Date(e.end), now) - Math.max(+new Date(e.start), +t0)), 0);
+  const w0 = waiting[0];
+  $('stats').innerHTML = `
+    <div class="stat ${waiting.length ? 'alert' : ''}" style="--c:var(--alert)"><div class="k">${ICONS.alert}Needs approval</div><div class="v">${waiting.length}</div>
+      <div class="s">${waiting.length ? esc(`${LABEL[w0.agent] || w0.agent} · ${w0.project}: ${w0.summary}`) : 'Nothing waiting on you'}</div></div>
+    <div class="stat" style="--c:var(--ok)"><div class="k">${ICONS.run}Running now</div><div class="v">${running.length}</div>
+      <div class="s">${running.length ? esc(running.map((s) => `${LABEL[s.agent] || s.agent} · ${s.project}`).join(', ')) : 'All agents idle'}</div></div>
+    <div class="stat" style="--c:var(--cursor)"><div class="k">${ICONS.turns}Turns today</div><div class="v">${turns.length}</div>
+      <div class="s">${new Set(turns.map((e) => e.extendedProps.session)).size} session(s)</div></div>
+    <div class="stat" style="--c:var(--accent)"><div class="k">${ICONS.clock}Agent time today</div><div class="v">${active ? fmtDur(active) : '0 min'}</div>
+      <div class="s">Summed across agents</div></div>`;
+}
+
+/* ───────── sessions list (calendar view sidebar) ───────── */
+function renderSessions() {
+  const box = $('sessions');
+  if (!sessions.length) { box.innerHTML = '<div class="empty">No sessions yet.</div>'; return; }
+  box.innerHTML = sessions.map((s) => `
+    <div class="sess ${s.state}">
+      <div class="top"><span class="ag" style="background:var(--${agentClass(s.agent)})"></span>
+        <span class="nm">${esc(LABEL[s.agent] || s.agent)} · ${esc(s.project)}</span>
+        <span class="badge ${s.state}">${s.state === 'waiting' ? 'needs approval' : s.state}</span></div>
+      <div class="sub">${esc(s.state === 'waiting' ? s.summary : (s.task || s.summary || '—'))}</div>
+      <div class="sub">${ago(s.lastAt)}</div>
+    </div>`).join('');
+}
+
+/* ───────── timeline ───────── */
+function tickStep(span) {
+  const m = 60000;
+  for (const s of [5 * m, 10 * m, 15 * m, 30 * m, H, 2 * H, 3 * H, 6 * H]) if (span / s <= 8) return s;
+  return 6 * H;
+}
+function renderRanges() {
+  $('ranges').innerHTML = RANGES.map(([h, l]) => `<button data-h="${h}" aria-pressed="${rangeMs === h * H}">${l}</button>`).join('');
+}
+
+function renderOnboarding() {
+  $('tlBar').hidden = true; $('legend').hidden = true;
+  $('tl').innerHTML = `<div class="onboard">
+    <div>
+      <h2>Connect your first Mac</h2>
+      <p>Agent Tracker shows every Claude Code, Cursor and Codex session as a live timeline, and flags the moment one needs your approval.</p>
+      <ol class="steps">
+        <li><span class="n">1</span><div><b>Generate your install command</b><span>One click. It is unique to you.</span></div></li>
+        <li><span class="n">2</span><div><b>Paste it into Terminal</b><span>Takes about 10 seconds. Your existing agent settings are backed up and kept.</span></div></li>
+        <li><span class="n">3</span><div><b>Start any agent session</b><span>It appears here within seconds.</span></div></li>
+      </ol>
+      <div style="margin-top:20px"><button class="btn primary" data-open-connect>Connect your Mac</button></div>
+    </div>
+    <div class="preview" aria-hidden="true">
+      <div class="pbar" style="width:72%;margin-left:6%;background:var(--claude)"></div>
+      <div class="pbar" style="width:46%;margin-left:30%;background:var(--cursor)"></div>
+      <div class="pbar" style="width:28%;margin-left:12%;background:var(--codex)"></div>
+      <div class="pbar" style="width:38%;margin-left:56%;background:var(--claude)"></div>
+    </div></div>`;
+}
+
+function renderTimeline() {
+  if (!everHadData) return renderOnboarding();
+  $('tlBar').hidden = false; $('legend').hidden = false;
+  const { start, end } = win(), span = end - start, now = Date.now();
+  const pct = (t) => (t - start) / span * 100;
+  const rank = { waiting: 0, running: 1, idle: 2, stale: 3, ended: 4 };
+  const meta = new Map(sessions.map((s) => [s.id, s]));
+  const bySession = new Map();
+  events.forEach((e, i) => {
+    const id = e.extendedProps.session; if (!id) return;
+    if (!bySession.has(id)) bySession.set(id, []);
+    bySession.get(id).push(i);
+  });
+  const rows = [...bySession.keys()].map((id) => ({ id, m: meta.get(id), idx: bySession.get(id) }))
+    .sort((a, b) => (rank[a.m?.state] ?? 9) - (rank[b.m?.state] ?? 9) || (b.m?.lastAt ?? 0) - (a.m?.lastAt ?? 0));
+
+  $('when').textContent = `${new Date(start).toLocaleDateString([], { month: 'short', day: 'numeric' })} ${fmtTime(start)} – ${fmtTime(end)}`;
+  $('now').disabled = anchorEnd === null;
+
+  const step = tickStep(span);
+  let ticks = '', lines = '';
+  for (let t = Math.ceil(start / step) * step; t < end; t += step) {
+    const p = pct(t);
+    if (p < 1 || p > 99) continue;
+    ticks += `<span class="tick-l" style="left:${p}%">${fmtTime(t, step < H)}</span>`;
+    lines += `<div class="vline" style="left:${p}%"></div>`;
+  }
+  const np = pct(now);
+  if (np >= 0 && np <= 100) lines += `<div class="nowline" style="left:${np}%"><span>NOW</span></div>`;
+
+  if (!rows.length) {
+    $('tl').innerHTML = `<div class="empty">No agent activity in this window. Widen the range or press Now.</div>`;
+    return;
+  }
+
+  const body = rows.map(({ m, idx }) => {
+    const first = events[idx[0]].extendedProps;
+    const agent = m?.agent || first.agent;
+    const project = m?.project || (first.cwd || '').split('/').filter(Boolean).pop() || 'session';
+    const state = m?.state || 'idle';
+    const blocks = idx.map((i) => {
+      const e = events[i], p = e.extendedProps, s = +new Date(e.start), f = +new Date(e.end);
+      if (p.kind === 'approval') {
+        if (s < start || s > end) return '';
+        return `<button class="mk ${p.pending ? 'pending' : 'done'}" data-i="${i}" style="left:${pct(s)}%" title="${esc(p.task)}" aria-label="Approval request">${p.pending ? '!' : '✓'}</button>`;
+      }
+      const l = Math.max(0, pct(s)), r = Math.min(100, pct(f));
+      if (r <= 0 || l >= 100) return '';
+      const label = p.task || p.summary || '';
+      return `<button class="blk ${agentClass(p.agent)} ${p.live ? 'live' : ''} ${p.stale ? 'stale' : ''}" data-i="${i}"
+        style="left:${l}%;width:${Math.max(r - l, 0.2)}%" title="${esc(label)}">${esc(label)}</button>`;
+    }).join('');
+    const status = state === 'waiting' ? '<b class="st waiting">Needs approval</b>'
+      : state === 'running' ? '<b class="st running">Running</b>'
+      : `<span>${state === 'stale' ? 'Went quiet' : state === 'ended' ? 'Ended' : 'Idle'}</span>`;
+    return `<div class="row ${state}">
+      <div class="lab"><span class="agi" style="background:var(--${agentClass(agent)})">${GLYPH[agent] || '•'}</span>
+        <div class="txt"><span class="nm">${esc(LABEL[agent] || agent)} · ${esc(project)}</span>
+        <span class="sub">${status}${m ? ' · ' + ago(m.lastAt) : ''}</span>
+        <span class="sub task">${esc(m?.summary || m?.task || '')}</span></div></div>
+      <div class="track">${blocks}</div></div>`;
+  }).join('');
+
+  $('tl').innerHTML = `<div class="axis"><div></div><div class="track">${ticks}</div></div>${body}<div class="lines">${lines}</div>`;
+}
+
+/* ───────── details ───────── */
+function showDetail(title, start, end, p) {
+  const rows = [
+    ['Agent', LABEL[p.agent] || p.agent],
+    ['Project', p.cwd || '—'],
+    p.kind === 'approval' ? ['Status', p.pending ? 'Waiting for approval' : 'Handled']
+                          : ['State', p.live ? 'Running now' : p.stale ? 'Went quiet' : 'Finished'],
+    [p.kind === 'approval' ? 'Wants to' : 'Task', p.task || '—'],
+    p.summary && p.summary !== p.task ? ['Last action', p.summary] : null,
+    p.kind === 'turn' ? ['Tool calls', p.tools] : null,
+    ['Time', p.kind === 'turn' ? `${fmtTime(start)} · ${fmtDur(end - start)}` : fmtTime(start)],
+  ].filter(Boolean);
+  $('detailBody').innerHTML = `<h3>${esc(title)}</h3><dl>${rows.map(([k, v]) => `<dt>${k}</dt><dd>${esc(v)}</dd>`).join('')}</dl>`;
+  $('detail').hidden = false;
+}
+$('closeDetail').onclick = () => { $('detail').hidden = true; };
+$('tl').addEventListener('click', (ev) => {
+  if (ev.target.closest('[data-open-connect]')) return openConnect();
+  const b = ev.target.closest('[data-i]'); if (!b) return;
+  const e = events[+b.dataset.i];
+  showDetail(e.title, +new Date(e.start), +new Date(e.end), e.extendedProps);
+});
+
+/* ───────── account menu, connect, users ───────── */
+const menu = $('menu');
+$('avatar').onclick = (e) => { e.stopPropagation(); menu.hidden = !menu.hidden; $('avatar').setAttribute('aria-expanded', !menu.hidden); };
+document.addEventListener('click', (e) => { if (!e.target.closest('.me')) menu.hidden = true; });
+document.addEventListener('keydown', (e) => { if (e.key === 'Escape') { $('detail').hidden = true; menu.hidden = true; } });
+document.querySelectorAll('dialog [data-close]').forEach((b) => { b.onclick = () => b.closest('dialog').close(); });
+
+function openConnect() {
+  menu.hidden = true;
+  $('dcBody').innerHTML = `<button class="btn primary" id="genToken">Generate my install command</button>
+    <div class="note">Generating a new command disconnects any Mac that used an older one.</div>`;
+  $('genToken').onclick = genToken;
+  $('dlgConnect').showModal();
+}
+async function genToken() {
+  $('genToken').disabled = true;
+  try {
+    const r = await api('/api/token', { method: 'POST', body: {} });
+    $('dcBody').innerHTML = `${codebox(r.command)}
+      <div class="note">Open <b>Terminal</b>, paste, press Enter, and answer <b>Y</b> for each agent. Then start a new agent session.</div>
+      <div class="note warn">This command contains your private token. Don't share it; generate a new one here if it leaks.</div>`;
+  } catch (e) { if (e.message !== 'login') $('dcBody').insertAdjacentHTML('beforeend', `<div class="note warn">${esc(e.message)}</div>`); }
+}
+$('connectBtn').onclick = openConnect;
+$('mConnect').onclick = openConnect;
+
+const inviteText = (name, url, pw) =>
+`Hi ${name}, here is your Agent Tracker access:
+
+1. Open ${url}
+2. Sign in with this password: ${pw}
+3. Click "Connect your Mac" and run the command it shows in Terminal.
+
+Then start Claude Code, Cursor or Codex and watch it appear live.`;
+
+async function loadUsers() {
+  const list = await api('/api/users');
+  $('userRows').innerHTML = list.map((u) => `<tr>
+    <td><b>${esc(u.name)}</b>${u.isAdmin ? ' <span class="pill">admin</span>' : ''}</td>
+    <td><span class="pill ${u.connected ? 'on' : ''}">${u.connected ? 'connected' : 'not yet'}</span></td>
+    <td class="sub">${ago(u.lastActivity)}</td>
+    <td>${u.isAdmin ? '' : `<button class="btn" data-reset="${esc(u.id)}" data-name="${esc(u.name)}">New password</button>
+      <button class="btn danger" data-del="${esc(u.id)}" data-name="${esc(u.name)}">Remove</button>`}</td></tr>`).join('');
+}
+function showInvite(name, url, pw) {
+  $('invite').innerHTML = `<div style="margin-top:14px">
+    <div class="note" style="margin:0 0 6px"><b>${esc(name)}</b>'s password is shown only once. Send them this:</div>
+    ${codebox(inviteText(name, url, pw))}</div>`;
+}
+$('mUsers').onclick = async () => {
+  menu.hidden = true; $('invite').innerHTML = '';
+  $('dlgUsers').showModal();
+  try { await loadUsers(); } catch {}
+};
+$('addUser').onsubmit = async (e) => {
+  e.preventDefault();
+  const name = $('newName').value.trim(); if (!name) return;
+  try {
+    const r = await api('/api/users', { method: 'POST', body: { name } });
+    $('newName').value = '';
+    showInvite(r.user.name, r.url, r.password);
+    await loadUsers();
+  } catch (err) { toast(err.message); }
+};
+$('userRows').addEventListener('click', async (e) => {
+  const reset = e.target.closest('[data-reset]'), del = e.target.closest('[data-del]');
+  try {
+    if (reset) {
+      if (!confirm(`Give ${reset.dataset.name} a new password? Their old one stops working.`)) return;
+      const r = await api(`/api/users/${encodeURIComponent(reset.dataset.reset)}/password`, { method: 'POST', body: {} });
+      showInvite(reset.dataset.name, r.url, r.password);
+    }
+    if (del) {
+      if (!confirm(`Remove ${del.dataset.name}? This deletes their account and all their tracked sessions.`)) return;
+      await api(`/api/users/${encodeURIComponent(del.dataset.del)}`, { method: 'DELETE' });
+      toast('User removed');
+    }
+    await loadUsers();
+  } catch (err) { toast(err.message); }
+});
+
+/* ───────── calendar view ───────── */
+let cal;
+function calHeight() { return Math.max(420, innerHeight - $('calCard').getBoundingClientRect().top - 36); }
+function initCalendar() {
+  if (cal) return;
+  if (!window.FullCalendar) { $('calendar').innerHTML = '<div class="empty">Could not load the calendar library from the CDN. Check your connection and reload.</div>'; return; }
+  cal = new FullCalendar.Calendar($('calendar'), {
+    initialView: 'timeGridDay',   // turns last minutes; a week grid squeezes them into slivers
+    headerToolbar: { left: 'prev,next today', center: 'title', right: 'timeGridDay,timeGridWeek,listWeek' },
+    buttonText: { today: 'Today', day: 'Day', week: 'Week', list: 'List' },
+    height: calHeight(), nowIndicator: true, allDaySlot: false,
+    slotDuration: '00:30:00', slotLabelInterval: '01:00', eventMinHeight: 24,
+    scrollTime: new Date(Date.now() - 2 * H).toTimeString().slice(0, 8),
+    events: (info, ok, fail) => api(`/api/calendar?start=${encodeURIComponent(info.startStr)}&end=${encodeURIComponent(info.endStr)}`).then(ok).catch(fail),
+    eventClassNames: ({ event: e }) => {
+      const p = e.extendedProps;
+      if (p.kind === 'approval') return ['ev-approval', p.pending ? '' : 'done'];
+      return [`ev-${agentClass(p.agent)}`, p.live ? 'ev-live' : '', p.stale ? 'ev-stale' : ''];
+    },
+    eventClick: ({ event: e }) => showDetail(e.title, +e.start, +e.end, e.extendedProps),
+  });
+  cal.render();
+}
+
+/* ───────── view switching + data ───────── */
+function setView(v) {
+  view = v; store.set('view', v);
+  $('detail').hidden = true;
+  $('main').dataset.view = v;
+  $('vTimeline').setAttribute('aria-pressed', v === 'timeline');
+  $('vCalendar').setAttribute('aria-pressed', v === 'calendar');
+  $('tlCard').hidden = v !== 'timeline';
+  $('calCard').hidden = v !== 'calendar';
+  $('side').hidden = v !== 'calendar';
+  if (v === 'calendar') { initCalendar(); cal && (cal.setOption('height', calHeight()), cal.updateSize(), cal.refetchEvents()); }
+  tick();
+}
+$('vTimeline').onclick = () => setView('timeline');
+$('vCalendar').onclick = () => setView('calendar');
+
+$('ranges').addEventListener('click', (e) => {
+  const b = e.target.closest('button'); if (!b) return;
+  rangeMs = Number(b.dataset.h) * H; store.set('range', rangeMs);
+  renderRanges(); tick();
+});
+const pan = (dir) => {
+  const next = win().end + dir * rangeMs / 2;
+  anchorEnd = next >= Date.now() ? null : next;
+  tick();
+};
+$('back').onclick = () => pan(-1);
+$('fwd').onclick = () => pan(1);
+$('now').onclick = () => { anchorEnd = null; tick(); };
+
+function setConn(ok) {
+  $('dot').className = ok ? 'dot live' : 'dot down';
+  $('connText').textContent = ok ? `live · ${new Date().toLocaleTimeString([], { hour: 'numeric', minute: '2-digit', second: '2-digit' })}` : 'offline, retrying…';
+}
+
+let busy = false, again = false;
+async function tick() {
+  if (document.hidden) return;
+  if (busy) { again = true; return; }   // a poll is in flight: re-run right after it, don't drop the request
+  busy = true;
+  try {
+    const t0 = new Date(); t0.setHours(0, 0, 0, 0);
+    const { start, end } = win();
+    const iso = (ms) => encodeURIComponent(new Date(ms).toISOString());
+    const [s, td, ev] = await Promise.all([
+      api('/api/sessions'),
+      api(`/api/calendar?start=${iso(+t0)}&end=${iso(Date.now() + H)}`),
+      view === 'timeline' ? api(`/api/calendar?start=${iso(start)}&end=${iso(end)}`) : Promise.resolve(events),
+    ]);
+    sessions = s; today = td; events = ev;
+    if (sessions.length || events.length || today.length) everHadData = true;
+    renderStats();
+    if (view === 'timeline') renderTimeline(); else { renderSessions(); cal && cal.refetchEvents(); }
+    setConn(true);
+  } catch (e) { if (e.message !== 'login') setConn(false); }
+  finally { busy = false; if (again) { again = false; tick(); } }
+}
+
+async function loadMe() {
+  try {
+    me = await api('/api/me');
+    $('avatar').textContent = (me.name || '?').trim().charAt(0).toUpperCase();
+    $('meName').textContent = me.name;
+    $('meRole').textContent = me.isAdmin ? 'Admin' : 'Member';
+    $('mUsers').hidden = !me.isAdmin;
+  } catch {}
+}
+
+addEventListener('resize', () => { if (cal && view === 'calendar') { cal.setOption('height', calHeight()); cal.updateSize(); } });
+document.addEventListener('visibilitychange', () => { if (!document.hidden) tick(); });
+renderRanges();
+loadMe();
+setView(view === 'calendar' ? 'calendar' : 'timeline');
+setInterval(tick, 5000);   // polling, not SSE: serverless hosting cannot hold a stream open
+</script>
+</body>
+</html>

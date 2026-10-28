@@ -1,0 +1,95 @@
+#!/usr/bin/env bash
+# End-to-end check: server (in-memory Postgres) + agent-cal.sh hook script + redaction + auth.
+set -u
+cd "$(dirname "$0")/.."
+# never let an exported production config leak into the test server (it would write to the real database)
+unset DATABASE_URL AGENT_TRACKER_TOKEN AGENT_TRACKER_PASSWORD AGENT_CAL_URL AGENT_CAL_TOKEN VERCEL
+PORT=$((20000 + RANDOM % 20000))
+TMP="$(mktemp -d)"; trap 'kill $SRV 2>/dev/null; rm -rf "$TMP"' EXIT
+fail=0
+ok()  { printf '  ok   %s\n' "$1"; }
+bad() { printf '  FAIL %s\n' "$1"; fail=1; }
+check() { if eval "$2"; then ok "$1"; else bad "$1"; fi; }
+
+AGENT_TRACKER_DB_DIR=memory:// PORT=$PORT AGENT_TRACKER_TOKEN=tok AGENT_TRACKER_PASSWORD=pw AGENT_TRACKER_HOSTED=1 \
+  node server/server.mjs >"$TMP/srv.log" 2>&1 & SRV=$!
+for _ in $(seq 40); do curl -s -f localhost:$PORT/healthz >/dev/null && break; sleep 0.25; done
+
+export AGENT_CAL_HOME="$TMP/home" AGENT_CAL_CLAUDE_FILE="$TMP/claude.json" AGENT_CAL_CODEX_FILE="$TMP/codex.json" AGENT_CAL_CURSOR_FILE="$TMP/cursor.json"
+mkdir -p "$TMP/home"; echo '{"hooks":{"Stop":[{"hooks":[{"type":"command","command":"keep-me"}]}]},"model":"x"}' >"$TMP/claude.json"
+bin/agent-cal.sh setup --yes --url "http://127.0.0.1:$PORT" --token tok >/dev/null 2>&1
+A="$AGENT_CAL_HOME/agent-cal.sh"
+
+echo "setup"
+check "claude hook installed"        "grep -q agent-cal.sh '$TMP/claude.json'"
+check "existing hook kept"           "jq -e '.hooks.Stop[0].hooks[0].command == \"keep-me\"' '$TMP/claude.json' >/dev/null"
+check "unrelated keys kept"          "jq -e '.model == \"x\"' '$TMP/claude.json' >/dev/null"
+before="$(jq -S . "$TMP/claude.json")"; bin/agent-cal.sh setup --yes --url "http://127.0.0.1:$PORT" --token tok >/dev/null 2>&1
+check "setup is idempotent"          "[ \"\$before\" = \"\$(jq -S . '$TMP/claude.json')\" ]"
+
+echo "events"
+echo '{"hook_event_name":"UserPromptSubmit","session_id":"s","cwd":"/w/proj","prompt":"ship it token=SECRET123 sk-ABCDEFGH12345678"}' | "$A" event claude
+echo '{"hook_event_name":"PermissionRequest","session_id":"s","tool_name":"Bash","tool_input":{"command":"rm -rf build"}}' | "$A" event claude
+out="$(echo '{"hook_event_name":"beforeShellExecution","conversation_id":"c","command":"ls"}' | "$A" event cursor)"
+check "cursor before* replies allow" "[ \"\$out\" = '{\"continue\":true,\"permission\":\"allow\"}' ]"
+echo 'garbage' | "$A" event claude; check "garbage stdin exits 0" "[ \$? -eq 0 ]"
+sleep 2.5
+sess="$(curl -s -u x:pw localhost:$PORT/api/sessions)"
+check "claude session is waiting"    "echo '$sess' | jq -e 'map(select(.id==\"owner:claude:s\" and .state==\"waiting\")) | length == 1' >/dev/null"
+check "cursor session recorded"      "echo '$sess' | jq -e 'map(select(.id==\"owner:cursor:c\")) | length == 1' >/dev/null"
+raw="$(curl -s -H 'authorization: Bearer tok' localhost:$PORT/api/raw)"
+check "secrets redacted"             "! echo '$raw' | grep -q -e SECRET123 -e sk-ABCDEFGH"
+cal="$(curl -s -u x:pw "localhost:$PORT/api/calendar?start=$(date -u -v-1d +%FT%TZ)&end=$(date -u -v+1d +%FT%TZ)")"
+check "calendar has turn + approval" "echo '$cal' | jq -e 'map(.extendedProps.kind) | (index(\"turn\") != null) and (index(\"approval\") != null)' >/dev/null"
+
+echo "auth"
+code() { curl -s -o /dev/null -w '%{http_code}' "$@"; }
+check "ingest without token -> 401"  "[ \$(code -X POST localhost:$PORT/events -d '{}') = 401 ]"
+check "page without login -> /login" "[ \"\$(curl -s -o /dev/null -w '%{http_code} %{redirect_url}' localhost:$PORT/)\" = \"303 http://localhost:$PORT/login\" ]"
+check "login page is served"         "[ \$(code localhost:$PORT/login) = 200 ]"
+check "api without login -> 401"     "[ \$(code localhost:$PORT/api/sessions) = 401 ]"
+check "api has no basic-auth popup"  "! curl -s -D- -o /dev/null localhost:$PORT/api/sessions | grep -qi www-authenticate"
+check "basic auth still works (curl)" "[ \$(code -u x:pw localhost:$PORT/api/sessions) = 200 ]"
+check "wrong password -> 401"        "[ \$(code -X POST localhost:$PORT/login -d password=nope) = 401 ]"
+JAR="$TMP/jar"
+login="$(curl -s -o /dev/null -c "$JAR" -w '%{http_code}' -X POST localhost:$PORT/login --data-urlencode password=pw)"
+check "right password -> 303 + cookie" "[ \"$login\" = 303 ] && grep -q at_session '$JAR'"
+check "cookie opens the dashboard"   "[ \$(code -b '$JAR' localhost:$PORT/) = 200 ]"
+check "cookie opens the api"         "[ \$(code -b '$JAR' localhost:$PORT/api/sessions) = 200 ]"
+check "forged cookie rejected"       "[ \$(code -H 'cookie: at_session=9999999999999.forged' localhost:$PORT/api/sessions) = 401 ]"
+check "expired cookie rejected"      "[ \$(code -H 'cookie: at_session=1000.AAAA' localhost:$PORT/api/sessions) = 401 ]"
+check "logout clears the cookie"     "curl -s -D- -o /dev/null -b '$JAR' localhost:$PORT/logout | grep -qi 'max-age=0'"
+check "oversized body -> 413"        "[ \$(head -c 40000 /dev/zero | tr '\\0' a | curl -s -o /dev/null -w '%{http_code}' -X POST localhost:$PORT/events -H 'authorization: Bearer tok' --data-binary @-) = 413 ]"
+
+echo "multi-user"
+ADD="$(curl -s -u x:pw -X POST localhost:$PORT/api/users -H 'content-type: application/json' -d '{"name":"Investor Demo"}')"
+NPW="$(echo "$ADD" | jq -r .password)"; NID="$(echo "$ADD" | jq -r .user.id)"
+check "admin creates user, password auto-generated" "echo '$NPW' | grep -Eq '^[a-z2-9]{4}(-[a-z2-9]{4}){3}$'"
+J2="$TMP/jar2"
+check "new user logs in with that password" "[ \$(curl -s -o /dev/null -c '$J2' -w '%{http_code}' -X POST localhost:$PORT/login --data-urlencode password=$NPW) = 303 ]"
+check "new user starts with no sessions"   "[ \"\$(curl -s -b '$J2' localhost:$PORT/api/sessions)\" = '[]' ]"
+check "non-admin cannot list users"        "[ \$(code -b '$J2' localhost:$PORT/api/users) = 403 ]"
+check "cookie write without json -> 415"   "[ \$(code -b '$J2' -X POST localhost:$PORT/api/token) = 415 ]"
+TOK2="$(curl -s -b "$J2" -X POST localhost:$PORT/api/token -H 'content-type: application/json' -d '{}' | jq -r .token)"
+curl -s -o /dev/null -X POST localhost:$PORT/events -H "authorization: Bearer $TOK2" -H 'content-type: application/json' \
+  -d '{"agent":"codex","hook":"UserPromptSubmit","session":"inv1","cwd":"/x/demo","prompt":"hello"}'
+check "user's token records to their account" "curl -s -b '$J2' localhost:$PORT/api/sessions | jq -e 'length == 1 and .[0].agent == \"codex\"' >/dev/null"
+check "owner cannot see the user's sessions"  "! curl -s -u x:pw localhost:$PORT/api/sessions | jq -e 'map(select(.agent == \"codex\")) | length > 0' >/dev/null"
+check "user cannot see the owner's sessions"  "! curl -s -b '$J2' localhost:$PORT/api/sessions | jq -e 'map(select(.agent == \"claude\")) | length > 0' >/dev/null"
+curl -s -o /dev/null -u x:pw -X DELETE "localhost:$PORT/api/users/$NID" -H 'content-type: application/json'
+check "removed user's cookie stops working"  "[ \$(code -b '$J2' localhost:$PORT/api/sessions) = 401 ]"
+check "removed user's token stops working"   "[ \$(code -X POST localhost:$PORT/events -H 'authorization: Bearer $TOK2' -d '{}') = 401 ]"
+
+echo "installer"
+check "install.sh is served"           "curl -s localhost:$PORT/install.sh | head -1 | grep -q bash"
+curl -s localhost:$PORT/install.sh | AGENT_CAL_HOME="$TMP/h2" AGENT_CAL_CLAUDE_FILE="$TMP/c2.json" AGENT_CAL_CODEX_FILE="$TMP/x2.json" \
+  AGENT_CAL_CURSOR_FILE="$TMP/u2.json" bash -s -- setup --url "http://127.0.0.1:$PORT" --token tok --yes >/dev/null 2>&1
+check "curl | bash installs the script" "[ -x '$TMP/h2/agent-cal.sh' ] && grep -q agent-cal.sh '$TMP/c2.json'"
+
+echo "uninstall"
+bin/agent-cal.sh uninstall >/dev/null 2>&1
+check "our hooks removed"            "! grep -q agent-cal.sh '$TMP/claude.json'"
+check "existing hook still there"    "jq -e '.hooks.Stop[0].hooks[0].command == \"keep-me\"' '$TMP/claude.json' >/dev/null"
+
+[ $fail = 0 ] && echo "ALL PASSED" || { echo "FAILURES"; cat "$TMP/srv.log"; }
+exit $fail
