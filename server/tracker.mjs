@@ -9,14 +9,14 @@ const MARK_SPAN_MS = 5 * 60 * 1000;
 const MIN_BLOCK_MS = 60 * 1000;
 const RAW_KEEP = 2000;
 
-const AGENTS = new Set(['claude', 'cursor', 'codex']);
+const AGENTS = new Set(['claude', 'cursor', 'codex', 'grok']);
 
 const clip = (s, n) => String(s ?? '').replace(/\s+/g, ' ').trim().slice(0, n);
 const parseList = (j) => { try { const v = JSON.parse(j || '[]'); return Array.isArray(v) ? v : []; } catch { return []; } };
 const parseObj = (j) => { try { const v = JSON.parse(j || '{}'); return v && typeof v === 'object' ? v : {}; } catch { return {}; } };
 
 export function label(agent) {
-  return { claude: 'Claude', cursor: 'Cursor', codex: 'Codex' }[agent] || agent;
+  return { claude: 'Claude', cursor: 'Cursor', codex: 'Codex', grok: 'Grok' }[agent] || agent;
 }
 
 export class Tracker {

@@ -20,10 +20,12 @@ DEFAULT_URL="http://127.0.0.1:4577"
 CLAUDE_FILE="${AGENT_CAL_CLAUDE_FILE:-$HOME/.claude/settings.json}"
 CODEX_FILE="${AGENT_CAL_CODEX_FILE:-$HOME/.codex/hooks.json}"
 CURSOR_FILE="${AGENT_CAL_CURSOR_FILE:-$HOME/.cursor/hooks.json}"
+GROK_FILE="${AGENT_CAL_GROK_FILE:-${GROK_HOME:-$HOME/.grok}/hooks/agent-tracker.json}"   # a file of our own: Grok reads every *.json here
 
 # Hook events per agent. Names are version-dependent: verify against each tool's docs.
 CLAUDE_EVENTS="SessionStart UserPromptSubmit PreToolUse Notification PermissionRequest Stop SessionEnd"
-CODEX_EVENTS="SessionStart UserPromptSubmit PreToolUse Stop"
+CODEX_EVENTS="SessionStart UserPromptSubmit PreToolUse PermissionRequest Stop SessionEnd"
+GROK_EVENTS="SessionStart UserPromptSubmit PreToolUse Notification Stop SessionEnd"
 CURSOR_EVENTS="beforeSubmitPrompt beforeShellExecution afterFileEdit stop"
 
 # ───────────────────────────── event mode ─────────────────────────────
@@ -38,9 +40,9 @@ JQ_REDUCE='
     agent: $agent,
     hook: (.hook_event_name // .hookEventName // .event // .type // ""),
     session: (.session_id // .sessionId // .conversation_id // .thread_id // .["thread-id"] // .id // "unknown" | tostring),
-    cwd: (.cwd // (.workspace_roots // [] | .[0]) // ""),
-    tool: (.tool_name // "" | tostring | .[0:40]),
-    detail: ((.tool_input.command // .command // .tool_input.file_path // .tool_input.path // .file_path // .tool_input.url // "") | txt(140)),
+    cwd: (.cwd // .workspaceRoot // (.workspace_roots // [] | .[0]) // ""),
+    tool: (.tool_name // .toolName // "" | tostring | .[0:40]),
+    detail: ((.tool_input.command // .toolInput.command // .command // .tool_input.file_path // .toolInput.file_path // .tool_input.path // .toolInput.path // .file_path // .tool_input.url // "") | txt(140)),
     message: (.message | txt(200)),
     prompt: (if $prompt == "1" then (.prompt | txt(100)) else "" end),
     ts: (($now | tonumber) * 1000)
@@ -83,6 +85,10 @@ cmd_event() {
   hook="$(printf '%s' "$payload" | jq -r '.hook')"
   session="$(printf '%s' "$payload" | jq -r '.session' | tr -c 'A-Za-z0-9' '_' | cut -c1-60)"
   lower="$(printf '%s' "$hook" | tr '[:upper:]' '[:lower:]')"
+
+  # Grok Build also reads Claude Code's and Cursor's hook files, so one event can reach us three
+  # times. Only the hook installed for Grok itself reports; the copies are dropped.
+  if [ -n "${GROK_HOOK_EVENT:-}" ] && [ "$agent" != grok ]; then respond "$agent" "$lower"; exit 0; fi
 
   # Cursor also runs Claude Code's hooks, with its own camelCase event names. Its own hook
   # already reports the session, so drop the copy instead of showing it twice.
@@ -292,13 +298,15 @@ cmd_setup() {
   [ "$DRY" = 1 ] && say "(dry run: nothing will be written)"
 
   say "Detecting agents…"
-  local have_claude=0 have_cursor=0 have_codex=0
+  local have_claude=0 have_cursor=0 have_codex=0 have_grok=0
   { [ -d "$HOME/.claude" ] || command -v claude >/dev/null 2>&1; } && have_claude=1
   { [ -d "$HOME/.cursor" ] || [ -d /Applications/Cursor.app ]; } && have_cursor=1
   { [ -d "$HOME/.codex" ]  || command -v codex  >/dev/null 2>&1; } && have_codex=1
+  { [ -d "${GROK_HOME:-$HOME/.grok}" ] || command -v grok >/dev/null 2>&1; } && have_grok=1
   say "  Claude Code: $([ $have_claude = 1 ] && echo found || echo not found)"
   say "  Cursor:      $([ $have_cursor = 1 ] && echo found || echo not found)"
   say "  Codex:       $([ $have_codex  = 1 ] && echo found || echo not found)"
+  say "  Grok Build:  $([ $have_grok   = 1 ] && echo found || echo not found)"
 
   [ -f "$CONF" ] && . "$CONF"
   if [ $have_url = 0 ]; then
@@ -319,22 +327,34 @@ cmd_setup() {
   if [ $have_claude = 1 ] && ask "Install Claude Code hooks into $CLAUDE_FILE?" y; then merge_hooks "$CLAUDE_FILE" claude claude "$CLAUDE_EVENTS"; fi
   if [ $have_cursor = 1 ] && ask "Install Cursor hooks into $CURSOR_FILE?" y; then merge_hooks "$CURSOR_FILE" cursor cursor "$CURSOR_EVENTS"; fi
   if [ $have_codex  = 1 ] && ask "Install Codex hooks into $CODEX_FILE?" y; then merge_hooks "$CODEX_FILE" claude codex "$CODEX_EVENTS"; fi
+  if [ $have_grok   = 1 ] && ask "Install Grok Build hooks into $GROK_FILE?" y; then merge_hooks "$GROK_FILE" claude grok "$GROK_EVENTS"; fi
 
   say ""
   say "Done. Start a new agent session (existing ones keep their old hook config) and open $url"
+  if [ $have_codex = 1 ]; then
+    say ""
+    say "Codex needs one extra step: it ignores new hooks until you trust them."
+    say "  Open Codex, type /hooks, and trust the agent-cal.sh hooks."
+  fi
+  if [ $have_grok = 1 ]; then
+    say "Grok Build: type /hooks in Grok to check the agent-tracker hooks are loaded and trusted."
+  fi
   say "Check with: $INSTALLED status"
 }
 
 cmd_uninstall() {
   [ "${1:-}" = "--dry-run" ] && DRY=1
   strip_hooks "$CLAUDE_FILE" claude; strip_hooks "$CODEX_FILE" claude; strip_hooks "$CURSOR_FILE" cursor
+  strip_hooks "$GROK_FILE" claude
+  # the Grok file is ours alone: remove it once it holds nothing else
+  [ "$DRY" = 1 ] || { [ -f "$GROK_FILE" ] && jq -e '(.hooks // {}) | length == 0' "$GROK_FILE" >/dev/null 2>&1 && rm -f "$GROK_FILE"; } || true
   say "Removed agent-cal hooks. Config and spool remain in $HOME_DIR (delete the folder to wipe them)."
 }
 
 cmd_status() {
   [ -f "$CONF" ] && . "$CONF"
   say "hub:    ${AGENT_CAL_URL:-$DEFAULT_URL}   token: $([ -n "${AGENT_CAL_TOKEN:-}" ] && echo set || echo none)"
-  for f in "$CLAUDE_FILE" "$CODEX_FILE" "$CURSOR_FILE"; do
+  for f in "$CLAUDE_FILE" "$CODEX_FILE" "$CURSOR_FILE" "$GROK_FILE"; do
     if [ -f "$f" ] && grep -q "$MARK" "$f"; then say "hooks:  installed in $f"; else say "hooks:  not installed in $f"; fi
   done
   say "spool:  $([ -s "$SPOOL" ] && echo "$(wc -l <"$SPOOL" | tr -d ' ') queued events" || echo empty)"

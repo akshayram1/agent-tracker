@@ -23,7 +23,7 @@ export function normalize(p) {
   if (hook === 'userpromptsubmit' || hook === 'beforesubmitprompt') {
     return { event: 'prompt', text: String(p.prompt || '').trim() };
   }
-  if (hook === 'stop') return { event: 'done', text: message };
+  if (hook === 'stop' || hook === 'stopfailure') return { event: 'done', text: message };
   if (hook === 'permissionrequest') {
     return { event: 'needs_approval', text: action || message || 'permission requested' };
   }

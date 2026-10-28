@@ -15,6 +15,7 @@ AGENT_TRACKER_DB_DIR=memory:// PORT=$PORT AGENT_TRACKER_TOKEN=tok AGENT_TRACKER_
   node server/server.mjs >"$TMP/srv.log" 2>&1 & SRV=$!
 for _ in $(seq 40); do curl -s -f localhost:$PORT/healthz >/dev/null && break; sleep 0.25; done
 
+export GROK_HOME="$TMP/grok"; mkdir -p "$GROK_HOME"
 export AGENT_CAL_HOME="$TMP/home" AGENT_CAL_CLAUDE_FILE="$TMP/claude.json" AGENT_CAL_CODEX_FILE="$TMP/codex.json" AGENT_CAL_CURSOR_FILE="$TMP/cursor.json"
 mkdir -p "$TMP/home"; echo '{"hooks":{"Stop":[{"hooks":[{"type":"command","command":"keep-me"}]}]},"model":"x"}' >"$TMP/claude.json"
 bin/agent-cal.sh setup --yes --url "http://127.0.0.1:$PORT" --token tok >/dev/null 2>&1
@@ -22,6 +23,8 @@ A="$AGENT_CAL_HOME/agent-cal.sh"
 
 echo "setup"
 check "claude hook installed"        "grep -q agent-cal.sh '$TMP/claude.json'"
+check "grok hooks file created under GROK_HOME" "jq -e '.hooks.PreToolUse[0].hooks[0].command | endswith(\"event grok\")' '$TMP/grok/hooks/agent-tracker.json' >/dev/null"
+check "codex gets PermissionRequest hook"  "jq -e '.hooks | has(\"PermissionRequest\")' '$TMP/codex.json' >/dev/null"
 check "existing hook kept"           "jq -e '.hooks.Stop[0].hooks[0].command == \"keep-me\"' '$TMP/claude.json' >/dev/null"
 check "unrelated keys kept"          "jq -e '.model == \"x\"' '$TMP/claude.json' >/dev/null"
 before="$(jq -S . "$TMP/claude.json")"; bin/agent-cal.sh setup --yes --url "http://127.0.0.1:$PORT" --token tok >/dev/null 2>&1
@@ -63,6 +66,21 @@ check "forged cookie rejected"       "[ \$(code -H 'cookie: at_session=999999999
 check "expired cookie rejected"      "[ \$(code -H 'cookie: at_session=1000.AAAA' localhost:$PORT/api/sessions) = 401 ]"
 check "logout clears the cookie"     "curl -s -D- -o /dev/null -b '$JAR' localhost:$PORT/logout | grep -qi 'max-age=0'"
 check "oversized body -> 413"        "[ \$(head -c 40000 /dev/zero | tr '\\0' a | curl -s -o /dev/null -w '%{http_code}' -X POST localhost:$PORT/events -H 'authorization: Bearer tok' --data-binary @-) = 413 ]"
+
+echo "grok + codex approvals"
+echo '{"hookEventName":"UserPromptSubmit","sessionId":"g1","cwd":"/w/grokproj","prompt":"fix it"}' | GROK_HOOK_EVENT=UserPromptSubmit "$A" event grok
+echo '{"hookEventName":"PreToolUse","sessionId":"g1","cwd":"/w/grokproj","toolName":"Bash","toolInput":{"command":"ls -la"}}' | GROK_HOOK_EVENT=PreToolUse "$A" event grok
+# Grok also runs the Claude and Cursor hook files: those copies must be dropped
+echo '{"hookEventName":"PreToolUse","sessionId":"g1","toolName":"Bash","toolInput":{"command":"ls -la"}}' | GROK_HOOK_EVENT=PreToolUse "$A" event claude
+echo '{"hookEventName":"beforeShellExecution","sessionId":"g1","command":"ls -la"}' | GROK_HOOK_EVENT=beforeShellExecution "$A" event cursor >/dev/null
+echo '{"hook_event_name":"UserPromptSubmit","session_id":"cxa","cwd":"/w/cxa","prompt":"go"}' | "$A" event codex
+sleep 1
+echo '{"hook_event_name":"PermissionRequest","session_id":"cxa","cwd":"/w/cxa","tool_name":"Bash","tool_input":{"command":"rm -rf build"}}' | "$A" event codex
+sleep 2.5
+GS="$(curl -s -u x:pw localhost:$PORT/api/sessions)"
+check "grok session tracked from camelCase payload" "echo '$GS' | jq -e 'map(select(.id==\"owner:grok:g1\" and .state==\"running\" and .summary==\"Bash: ls -la\")) | length == 1' >/dev/null"
+check "Claude/Cursor copies of Grok events dropped" "echo '$GS' | jq -e 'map(select(.id | test(\"(claude|cursor):g1\"))) | length == 0' >/dev/null"
+check "codex permission request -> needs approval" "echo '$GS' | jq -e 'map(select(.id==\"owner:codex:cxa\" and .state==\"waiting\")) | length == 1' >/dev/null"
 
 echo "usage"
 TR="$TMP/claude-transcript.jsonl"
@@ -123,6 +141,7 @@ check "curl | bash installs the script" "[ -x '$TMP/h2/agent-cal.sh' ] && grep -
 echo "uninstall"
 bin/agent-cal.sh uninstall >/dev/null 2>&1
 check "our hooks removed"            "! grep -q agent-cal.sh '$TMP/claude.json'"
+check "grok hooks file removed"      "[ ! -e '$TMP/grok/hooks/agent-tracker.json' ]"
 check "existing hook still there"    "jq -e '.hooks.Stop[0].hooks[0].command == \"keep-me\"' '$TMP/claude.json' >/dev/null"
 
 [ $fail = 0 ] && echo "ALL PASSED" || { echo "FAILURES"; cat "$TMP/srv.log"; }

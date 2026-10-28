@@ -1,6 +1,6 @@
 # Agent Tracker
 
-A live timeline of what your AI coding agents are doing (**Claude Code, Cursor and Codex**), and the moment one needs your approval.
+A live timeline of what your AI coding agents are doing (**Claude Code, Cursor, Codex and Grok Build**), and the moment one needs your approval.
 
 ```
 your Mac                                   hosted hub (Vercel + Supabase)
@@ -34,7 +34,9 @@ Useful afterwards:
 ~/.agent-tracker/agent-cal.sh uninstall   # remove only Agent Tracker's hooks
 ```
 
-Only sessions started **after** setup report. Set `AGENT_CAL_SEND_PROMPT=0` in `~/.agent-tracker/config` to stop sending prompt text.
+Only sessions started **after** setup report.
+
+**Codex needs one extra step.** Codex ignores new hooks until you trust them: open Codex, type `/hooks`, and trust the `agent-cal.sh` hooks. (Do the same in Grok Build to confirm its hooks are loaded.) Until you do, Codex sessions won't appear. Set `AGENT_CAL_SEND_PROMPT=0` in `~/.agent-tracker/config` to stop sending prompt text.
 
 ---
 
@@ -106,7 +108,8 @@ Hooks installed per agent:
 |---|---|---|
 | Claude Code | `~/.claude/settings.json` | SessionStart, UserPromptSubmit, PreToolUse, Notification, PermissionRequest, Stop, SessionEnd |
 | Cursor | `~/.cursor/hooks.json` | beforeSubmitPrompt, beforeShellExecution, afterFileEdit, stop |
-| Codex | `~/.codex/hooks.json` | SessionStart, UserPromptSubmit, PreToolUse, Stop |
+| Codex | `~/.codex/hooks.json` | SessionStart, UserPromptSubmit, PreToolUse, PermissionRequest, Stop, SessionEnd |
+| Grok Build | `~/.grok/hooks/agent-tracker.json` (our own file) | SessionStart, UserPromptSubmit, PreToolUse, Notification, Stop, SessionEnd |
 
 ### Security notes
 
@@ -117,5 +120,5 @@ Hooks installed per agent:
 
 ### Known limits
 
-- Hook event names are version-dependent. Claude Code is verified. Cursor's response format follows its docs. Codex may need hooks enabled in your Codex version.
+- Hook event names are version-dependent. Claude Code and Cursor are verified on a real Mac. Codex and Grok Build follow their official docs and are tested with simulated payloads; Grok Build has not been run against a real install. Grok also reads Claude Code's and Cursor's hook files, so the script drops those duplicate copies.
 - Supabase free tier and Vercel Hobby are fine for a demo; Vercel Hobby is for non-commercial use.

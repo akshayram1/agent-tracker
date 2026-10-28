@@ -10,7 +10,7 @@
     color-scheme: light dark;
     --bg: #f4f3ef; --panel: #ffffff; --ink: #1b1a18; --muted: #6b6860; --line: #e3e0d8; --soft: #efede7;
     --accent: #d4683f; --accent-2: #b9512c;
-    --claude: #d4683f; --cursor: #3b6fe0; --codex: #22a06b; --other: #7a6fa8;
+    --claude: #d4683f; --cursor: #3b6fe0; --codex: #22a06b; --grok: #0e9fb8; --other: #7a6fa8;
     --alert: #d93b3b; --ok: #1f9d63; --warn: #b9800f;
     --shadow: 0 1px 2px rgba(20,18,15,.05), 0 8px 24px rgba(20,18,15,.06);
     --fc-border-color: var(--line); --fc-page-bg-color: var(--panel);
@@ -22,7 +22,7 @@
     :root {
       --bg: #0f0e0d; --panel: #1a1917; --ink: #eeece6; --muted: #9a968c; --line: #2e2c29; --soft: #23221f;
       --accent: #e8875f; --accent-2: #c9663f;
-      --claude: #e8875f; --cursor: #6f9bf5; --codex: #3fc489; --other: #a498d0;
+      --claude: #e8875f; --cursor: #6f9bf5; --codex: #3fc489; --grok: #38c3d9; --other: #a498d0;
       --alert: #f06565; --ok: #3fc489; --warn: #e0b04a;
       --shadow: 0 1px 2px rgba(0,0,0,.3), 0 10px 30px rgba(0,0,0,.25);
       --fc-today-bg-color: rgba(232,135,95,.08);
@@ -147,6 +147,7 @@
   .blk.claude { background: linear-gradient(180deg, color-mix(in srgb, var(--claude) 88%, #fff), var(--claude)); }
   .blk.cursor { background: linear-gradient(180deg, color-mix(in srgb, var(--cursor) 88%, #fff), var(--cursor)); }
   .blk.codex  { background: linear-gradient(180deg, color-mix(in srgb, var(--codex) 88%, #fff), var(--codex)); }
+  .blk.grok   { background: linear-gradient(180deg, color-mix(in srgb, var(--grok) 88%, #fff), var(--grok)); }
   .blk.other  { background: var(--other); }
   .blk.stale { opacity: .45; }
   .blk.live { box-shadow: 0 0 0 2px var(--panel), 0 0 0 4px var(--ok); animation: glow 2s ease-in-out infinite; }
@@ -186,7 +187,7 @@
   .fc-event, .fc-event .fc-event-main, .fc-event .fc-event-title, .fc-event .fc-event-time { color: #fff; }
   .fc-list-event .fc-event-title { color: var(--ink); }
   .ev-claude { background: var(--claude); } .ev-cursor { background: var(--cursor); }
-  .ev-codex { background: var(--codex); } .ev-other { background: var(--other); }
+  .ev-codex { background: var(--codex); } .ev-grok { background: var(--grok); } .ev-other { background: var(--other); }
   .ev-stale { opacity: .55; } .ev-live { box-shadow: 0 0 0 2px var(--ok); }
   .ev-approval { background: var(--alert); } .ev-approval.done { background: var(--muted); }
 
@@ -281,6 +282,7 @@
       <span><i style="background:var(--claude)"></i>Claude Code</span>
       <span><i style="background:var(--cursor)"></i>Cursor</span>
       <span><i style="background:var(--codex)"></i>Codex</span>
+      <span><i style="background:var(--grok)"></i>Grok</span>
       <span><i style="background:var(--alert);border-radius:50%"></i>Needs approval</span>
       <span>Each bar is one turn (prompt → done). Ringed bars are running now.</span>
     </div>
@@ -311,7 +313,7 @@
     </div>
     <div class="u-agents" id="uAgents"></div>
     <table class="models"><thead><tr><th>Model</th><th>Input</th><th>Output</th><th>Cache read</th><th>Cache write</th><th>Cost</th></tr></thead><tbody id="uModels"></tbody></table>
-    <div class="note">API-equivalent cost at list prices. On a subscription (Claude Max, ChatGPT Plus/Pro) you aren't billed per token; this shows what the same work would cost through the API. Tracked for Claude Code and Codex; Cursor doesn't expose token counts.</div>
+    <div class="note">API-equivalent cost at list prices. On a subscription (Claude Max, ChatGPT Plus/Pro) you aren't billed per token; this shows what the same work would cost through the API. Tracked for Claude Code and Codex; Cursor and Grok don't expose token counts to hooks.</div>
   </div>
 </dialog>
 
@@ -327,11 +329,11 @@
 
 <script src="https://cdn.jsdelivr.net/npm/fullcalendar@6.1.15/index.global.min.js"></script>
 <script>
-const LABEL = { claude: 'Claude', cursor: 'Cursor', codex: 'Codex' };
-const GLYPH = { claude: 'C', cursor: 'Cu', codex: 'Cx' };
+const LABEL = { claude: 'Claude', cursor: 'Cursor', codex: 'Codex', grok: 'Grok' };
+const GLYPH = { claude: 'C', cursor: 'Cu', codex: 'Cx', grok: 'Gk' };
 const $ = (id) => document.getElementById(id);
 const esc = (s) => String(s ?? '').replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
-const agentClass = (a) => ['claude', 'cursor', 'codex'].includes(a) ? a : 'other';
+const agentClass = (a) => ['claude', 'cursor', 'codex', 'grok'].includes(a) ? a : 'other';
 const store = {
   get(k, d) { try { return localStorage.getItem(k) ?? d; } catch { return d; } },
   set(k, v) { try { localStorage.setItem(k, v); } catch {} },
