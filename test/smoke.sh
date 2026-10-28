@@ -16,6 +16,7 @@ AGENT_TRACKER_DB_DIR=memory:// PORT=$PORT AGENT_TRACKER_TOKEN=tok AGENT_TRACKER_
 for _ in $(seq 40); do curl -s -f localhost:$PORT/healthz >/dev/null && break; sleep 0.25; done
 
 export GROK_HOME="$TMP/grok"; mkdir -p "$GROK_HOME"
+export AGENT_CAL_NO_LAUNCHD=1          # never touch the real launchd from tests
 export AGENT_CAL_HOME="$TMP/home" AGENT_CAL_CLAUDE_FILE="$TMP/claude.json" AGENT_CAL_CODEX_FILE="$TMP/codex.json" AGENT_CAL_CURSOR_FILE="$TMP/cursor.json"
 mkdir -p "$TMP/home"; echo '{"hooks":{"Stop":[{"hooks":[{"type":"command","command":"keep-me"}]}]},"model":"x"}' >"$TMP/claude.json"
 bin/agent-cal.sh setup --yes --url "http://127.0.0.1:$PORT" --token tok >/dev/null 2>&1
@@ -24,7 +25,7 @@ A="$AGENT_CAL_HOME/agent-cal.sh"
 echo "setup"
 check "claude hook installed"        "grep -q agent-cal.sh '$TMP/claude.json'"
 check "grok hooks file created under GROK_HOME" "jq -e '.hooks.PreToolUse[0].hooks[0].command | endswith(\"event grok\")' '$TMP/grok/hooks/agent-tracker.json' >/dev/null"
-check "codex gets PermissionRequest hook"  "jq -e '.hooks | has(\"PermissionRequest\")' '$TMP/codex.json' >/dev/null"
+check "codex is tracked by log sync, not hooks" "[ ! -s '$TMP/codex.json' ] || ! grep -q agent-cal.sh '$TMP/codex.json'"
 check "existing hook kept"           "jq -e '.hooks.Stop[0].hooks[0].command == \"keep-me\"' '$TMP/claude.json' >/dev/null"
 check "unrelated keys kept"          "jq -e '.model == \"x\"' '$TMP/claude.json' >/dev/null"
 before="$(jq -S . "$TMP/claude.json")"; bin/agent-cal.sh setup --yes --url "http://127.0.0.1:$PORT" --token tok >/dev/null 2>&1
@@ -65,7 +66,7 @@ check "cookie opens the api"         "[ \$(code -b '$JAR' localhost:$PORT/api/se
 check "forged cookie rejected"       "[ \$(code -H 'cookie: at_session=9999999999999.forged' localhost:$PORT/api/sessions) = 401 ]"
 check "expired cookie rejected"      "[ \$(code -H 'cookie: at_session=1000.AAAA' localhost:$PORT/api/sessions) = 401 ]"
 check "logout clears the cookie"     "curl -s -D- -o /dev/null -b '$JAR' localhost:$PORT/logout | grep -qi 'max-age=0'"
-check "oversized body -> 413"        "[ \$(head -c 40000 /dev/zero | tr '\\0' a | curl -s -o /dev/null -w '%{http_code}' -X POST localhost:$PORT/events -H 'authorization: Bearer tok' --data-binary @-) = 413 ]"
+check "oversized body -> 413"        "[ \$(head -c 300000 /dev/zero | tr '\\0' a | curl -s -o /dev/null -w '%{http_code}' -X POST localhost:$PORT/events -H 'authorization: Bearer tok' --data-binary @-) = 413 ]"
 
 echo "grok + codex approvals"
 echo '{"hookEventName":"UserPromptSubmit","sessionId":"g1","cwd":"/w/grokproj","prompt":"fix it"}' | GROK_HOOK_EVENT=UserPromptSubmit "$A" event grok
@@ -81,6 +82,46 @@ GS="$(curl -s -u x:pw localhost:$PORT/api/sessions)"
 check "grok session tracked from camelCase payload" "echo '$GS' | jq -e 'map(select(.id==\"owner:grok:g1\" and .state==\"running\" and .summary==\"Bash: ls -la\")) | length == 1' >/dev/null"
 check "Claude/Cursor copies of Grok events dropped" "echo '$GS' | jq -e 'map(select(.id | test(\"(claude|cursor):g1\"))) | length == 0' >/dev/null"
 check "codex permission request -> needs approval" "echo '$GS' | jq -e 'map(select(.id==\"owner:codex:cxa\" and .state==\"waiting\")) | length == 1' >/dev/null"
+
+echo "codex log sync"
+RO="$TMP/rollouts/2026/10/28"; mkdir -p "$RO"
+UUID="0a1b2c3d-1111-2222-3333-444455556666"; RF="$RO/rollout-2026-10-28T10-00-00-$UUID.jsonl"
+tsx() { date -u -v-"$1"M +%Y-%m-%dT%H:%M:%S.123Z; }
+{
+  echo "{\"timestamp\":\"$(tsx 20)\",\"type\":\"session_meta\",\"payload\":{\"id\":\"$UUID\",\"cwd\":\"/w/synced\"}}"
+  echo "{\"timestamp\":\"$(tsx 20)\",\"type\":\"turn_context\",\"payload\":{\"model\":\"gpt-5.6-sol\",\"cwd\":\"/w/synced\"}}"
+  echo "{\"timestamp\":\"$(tsx 19)\",\"type\":\"event_msg\",\"payload\":{\"type\":\"user_message\",\"message\":\"first task token=SECRET999 here\"}}"
+  echo "{\"timestamp\":\"$(tsx 18)\",\"type\":\"response_item\",\"payload\":{\"type\":\"function_call\",\"name\":\"js\",\"arguments\":\"{\\\"title\\\":\\\"look around\\\"}\"}}"
+  echo "{\"timestamp\":\"$(tsx 17)\",\"type\":\"response_item\",\"payload\":{\"type\":\"custom_tool_call\",\"name\":\"exec\",\"input\":\"const r = await tools.exec_command({\\\"cmd\\\":\\\"ls -la\\\"})\"}}"
+  echo "{\"timestamp\":\"$(tsx 16)\",\"type\":\"event_msg\",\"payload\":{\"type\":\"token_count\",\"info\":{\"total_token_usage\":{\"input_tokens\":1100000,\"cached_input_tokens\":1000000,\"output_tokens\":50000}}}}"
+  echo "{\"timestamp\":\"$(tsx 15)\",\"type\":\"event_msg\",\"payload\":{\"type\":\"task_complete\"}}"
+  echo "{\"timestamp\":\"$(tsx 10)\",\"type\":\"event_msg\",\"payload\":{\"type\":\"user_message\",\"message\":\"second task\"}}"
+  echo "{\"timestamp\":\"$(tsx 9)\",\"type\":\"event_msg\",\"payload\":{\"type\":\"token_count\",\"info\":{\"total_token_usage\":{\"input_tokens\":2200000,\"cached_input_tokens\":2000000,\"output_tokens\":100000}}}}"
+  echo "{\"timestamp\":\"$(tsx 8)\",\"type\":\"event_msg\",\"payload\":{\"type\":\"task_complete\"}}"
+} >"$RF"
+export AGENT_CAL_CODEX_SESSIONS="$TMP/rollouts"
+"$A" event codex </dev/null   # no-op sanity: must not break anything
+"$A" codex-sync >/dev/null
+sleep 1
+ST="$(curl -s -u x:pw localhost:$PORT/api/sessions)"
+CAL="$(curl -s -u x:pw "localhost:$PORT/api/calendar?start=$(date -u -v-1d +%FT%TZ)&end=$(date -u -v+1d +%FT%TZ)")"
+check "log sync created the session with its project" "echo '$ST' | jq -e 'map(select(.id==\"owner:codex:$UUID\" and .project==\"synced\")) | length == 1' >/dev/null"
+check "log sync: two turns, tool calls counted"       "echo '$CAL' | jq -e '[.[] | select(.extendedProps.session==\"owner:codex:$UUID\" and .extendedProps.kind==\"turn\")] | length == 2 and (.[0].extendedProps.tools >= 2)' >/dev/null"
+check "log sync: session cost \$3.60 (4*0.1M+0.4*2M+20*0.1M)" "echo '$ST' | jq -e '.[] | select(.id==\"owner:codex:$UUID\") | (.cost - 3.6 | fabs) < 0.0001' >/dev/null"
+check "log sync: each turn priced separately (\$1.80 each)" "echo '$CAL' | jq -e '[.[] | select(.extendedProps.session==\"owner:codex:$UUID\" and .extendedProps.kind==\"turn\") | .extendedProps.cost] | all((. - 1.8 | fabs) < 0.0001)' >/dev/null"
+check "log sync redacts secrets in prompts"           "! curl -s -u x:pw localhost:$PORT/api/calendar?start=2020-01-01T00:00:00Z\&end=2099-01-01T00:00:00Z | grep -q SECRET999"
+"$A" codex-sync >/dev/null
+check "second sync run adds nothing (cursor kept)"    "curl -s -u x:pw 'localhost:$PORT/api/calendar?start=$(date -u -v-1d +%FT%TZ)&end=$(date -u -v+1d +%FT%TZ)' | jq -e '[.[] | select(.extendedProps.session==\"owner:codex:$UUID\" and .extendedProps.kind==\"turn\")] | length == 2' >/dev/null"
+{
+  echo "{\"timestamp\":\"$(tsx 4)\",\"type\":\"event_msg\",\"payload\":{\"type\":\"user_message\",\"message\":\"third task\"}}"
+  echo "{\"timestamp\":\"$(tsx 3)\",\"type\":\"event_msg\",\"payload\":{\"type\":\"token_count\",\"info\":{\"total_token_usage\":{\"input_tokens\":3300000,\"cached_input_tokens\":3000000,\"output_tokens\":150000}}}}"
+  echo "{\"timestamp\":\"$(tsx 2)\",\"type\":\"event_msg\",\"payload\":{\"type\":\"task_complete\"}}"
+} >>"$RF"
+"$A" codex-sync >/dev/null
+check "new log lines show up as a third turn"         "curl -s -u x:pw 'localhost:$PORT/api/calendar?start=$(date -u -v-1d +%FT%TZ)&end=$(date -u -v+1d +%FT%TZ)' | jq -e '[.[] | select(.extendedProps.session==\"owner:codex:$UUID\" and .extendedProps.kind==\"turn\")] | length == 3' >/dev/null"
+check "batch endpoint accepts an array"  "[ \"\$(curl -s -X POST localhost:$PORT/events -H 'authorization: Bearer tok' -H 'content-type: application/json' -d '[{\"agent\":\"claude\",\"hook\":\"Stop\",\"session\":\"b1\"},{\"agent\":\"claude\",\"hook\":\"Stop\",\"session\":\"b2\"}]' | jq -r .n)\" = 2 ]"
+check "batch over 200 events -> 400"     "[ \$(jq -nc '[range(0;201) | {agent:\"claude\",hook:\"Stop\",session:\"x\"}]' | curl -s -o /dev/null -w '%{http_code}' -X POST localhost:$PORT/events -H 'authorization: Bearer tok' -H 'content-type: application/json' --data @-) = 400 ]"
+unset AGENT_CAL_CODEX_SESSIONS
 
 echo "usage"
 TR="$TMP/claude-transcript.jsonl"
@@ -106,8 +147,8 @@ sleep 2.5
 # sonnet: 1M output * $10 = $10.  codex: 100k*4 + 1M*0.4 + 50k*20 = $1.80
 U="$(curl -s -u x:pw localhost:$PORT/api/usage)"
 check "claude cost = \$10.032 (dedupes reply lines)" "echo '$U' | jq -e '.byAgent[] | select(.agent==\"claude\") | (.cost - 10.032 | fabs) < 0.0001' >/dev/null"
-check "codex cost = \$1.80 (found log by session id)" "echo '$U' | jq -e '.byAgent[] | select(.agent==\"codex\") | (.cost - 1.8 | fabs) < 0.0001' >/dev/null"
-check "per-model breakdown has 3 models"   "echo '$U' | jq -e '.byModel | length == 3' >/dev/null"
+check "codex cost = \$1.80 (found log by session id)" "curl -s -u x:pw localhost:$PORT/api/sessions | jq -e '.[] | select(.id==\"owner:codex:cx1\") | (.cost - 1.8 | fabs) < 0.0001' >/dev/null"
+check "per-model breakdown lists each model"   "echo '$U' | jq -e '[.byModel[].model] | (index(\"claude-opus-5-5\") != null) and (index(\"claude-sonnet-5-5\") != null) and (index(\"gpt-5.6-sol\") != null)' >/dev/null"
 check "session row carries its cost"       "curl -s -u x:pw localhost:$PORT/api/sessions | jq -e '.[] | select(.id==\"owner:codex:cx1\") | .cost > 1.79' >/dev/null"
 jq -cn --arg t "$TR" '{hook_event_name:"Stop",session_id:"u1",cwd:"/w/usage",transcript_path:$t}' | "$A" event claude
 sleep 2.5

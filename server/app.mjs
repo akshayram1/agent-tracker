@@ -10,7 +10,7 @@ import { Users, OWNER_ID, sha256, safeEqual } from './users.mjs';
 const root = join(dirname(fileURLToPath(import.meta.url)), '..');
 const webDir = join(root, 'web');
 const installer = join(root, 'bin', 'agent-cal.sh');
-const MAX_BODY = 32 * 1024;
+const MAX_BODY = 256 * 1024;       // a batch of up to 200 events (codex-sync) fits; single events are tiny
 const SESSION_MS = 30 * 24 * 3600 * 1000;
 const TYPES = {
   '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8',
@@ -182,6 +182,12 @@ export function createApp() {
           return send(res, e.status || 400, { error: e.status ? e.message : 'invalid json' });
         }
         if (!payload || typeof payload !== 'object') return send(res, 400, { error: 'invalid json' });
+        if (Array.isArray(payload)) {        // codex-sync sends its backlog in batches, oldest first
+          if (payload.length > 200) return send(res, 400, { error: 'batch too large (max 200)' });
+          let n = 0;
+          for (const p of payload) if (p && typeof p === 'object') { await tracker.ingest(p, who.id, Date.now(), { raw: false }); n++; }
+          return send(res, 202, { ok: true, n });
+        }
         const session = await tracker.ingest(payload, who.id);
         return send(res, 202, { ok: true, session });
       }

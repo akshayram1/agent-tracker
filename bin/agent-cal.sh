@@ -31,11 +31,14 @@ CURSOR_EVENTS="beforeSubmitPrompt beforeShellExecution afterFileEdit stop"
 # ───────────────────────────── event mode ─────────────────────────────
 
 # Reduce a hook payload to an allowlist of short, redacted fields. Nothing else leaves the machine.
-JQ_REDUCE='
+# jq helpers shared by every reducer: strip secrets, flatten whitespace, clip length
+JQ_DEFS='
   def redact:
       gsub("(?i)(sk-[A-Za-z0-9_-]{10,}|gh[pousr]_[A-Za-z0-9]{20,}|xox[baprs]-[A-Za-z0-9-]{10,}|AKIA[0-9A-Z]{16}|eyJ[A-Za-z0-9_-]{15,}\\.[A-Za-z0-9_.-]{10,}|Bearer +[A-Za-z0-9._~+/=-]{12,})"; "[redacted]")
     | gsub("(?i)(?<k>(password|passwd|secret|token|api[_-]?key|authorization)[\"'"'"']?[=: ]+)[^ \"'"'"']+"; "\(.k)[redacted]");
   def txt($n): (. // "") | tostring | redact | gsub("\\s+"; " ") | .[0:$n];
+'
+JQ_REDUCE='
   {
     agent: $agent,
     hook: (.hook_event_name // .hookEventName // .event // .type // ""),
@@ -48,10 +51,10 @@ JQ_REDUCE='
     ts: (($now | tonumber) * 1000)
   }'
 
-post_json() {   # $1 = payload; returns curl's status
+post_json() {   # $1 = payload, $2 = optional timeout seconds; returns curl's status
   local auth=()
   [ -n "${AGENT_CAL_TOKEN:-}" ] && auth=(-H "authorization: Bearer $AGENT_CAL_TOKEN")
-  curl -sS -f -m 4 -o /dev/null -X POST "${AGENT_CAL_URL:-$DEFAULT_URL}/events" \
+  curl -sS -f -m "${2:-4}" -o /dev/null -X POST "${AGENT_CAL_URL:-$DEFAULT_URL}/events" \
     -H 'content-type: application/json' ${auth[@]+"${auth[@]}"} --data "$1" 2>/dev/null
 }
 
@@ -78,7 +81,7 @@ cmd_event() {
 
   local payload
   payload="$(printf '%s' "$input" | jq -c --arg agent "$agent" --arg now "$(date +%s)" \
-    --arg prompt "${AGENT_CAL_SEND_PROMPT:-1}" "$JQ_REDUCE" 2>/dev/null)" || exit 0
+    --arg prompt "${AGENT_CAL_SEND_PROMPT:-1}" "$JQ_DEFS $JQ_REDUCE" 2>/dev/null)" || exit 0
   [ -n "$payload" ] || exit 0
 
   local hook session lower
@@ -172,6 +175,127 @@ usage_for() {   # agent transcript-path session-id
     claude) jq -n -c "$CLAUDE_USAGE" "$file" 2>/dev/null ;;
     codex)  jq -n -c "$CODEX_USAGE" "$file" 2>/dev/null ;;
   esac
+}
+
+
+# ───────────────────────── Codex: read its session logs ─────────────────────────
+# Codex writes every session (CLI, desktop app, editor extension) to ~/.codex/sessions/**/rollout-*.jsonl.
+# Reading those needs no hooks, so no /hooks trust step and no restart. Each new line is turned into the
+# same events a hook would send; cumulative token totals ride along on each finished turn.
+CODEX_SYNC='
+  def iso: sub("\\.[0-9]+Z$"; "Z") | fromdateiso8601 * 1000;
+  def usage($m; $t):
+    if $t == null then {} else {usage: [{
+      model: ($m // "unknown"),
+      input: (($t.input_tokens // 0) - ($t.cached_input_tokens // 0)),
+      output: ($t.output_tokens // 0),
+      cache_write_5m: ($t.cache_write_input_tokens // 0), cache_write_1h: 0,
+      cache_read: ($t.cached_input_tokens // 0)}]} end;
+  foreach (inputs | fromjson?) as $l ({model: $model, tot: null, ev: []};
+    .ev = []
+    | if $l.type == "turn_context" then .model = ($l.payload.model // .model)
+      elif $l.type == "event_msg" and $l.payload.type == "token_count" and ($l.payload.info.total_token_usage != null)
+        then .tot = $l.payload.info.total_token_usage
+      else . end
+    | ((try ($l.timestamp | iso) catch null)) as $ts
+    | {agent: "codex", session: $sid, cwd: $cwd, ts: $ts} as $b
+    | if $ts == null then .
+      elif $l.type == "session_meta" then .ev = [$b + {hook: "SessionStart"}]
+      elif $l.type == "event_msg" and $l.payload.type == "user_message" then
+        .ev = [$b + {hook: "UserPromptSubmit", prompt: (if $prompt == "1" then ($l.payload.message | txt(100)) else "" end)}]
+      elif $l.type == "response_item" and $l.payload.type == "function_call" then
+        .ev = [$b + {hook: "PreToolUse", tool: ($l.payload.name | tostring | .[0:40]),
+                     detail: ((try ($l.payload.arguments | fromjson) catch {}) | (.title? // .cmd? // .command? // "") | txt(140))}]
+      elif $l.type == "response_item" and $l.payload.type == "custom_tool_call" then
+        .ev = [$b + {hook: "PreToolUse", tool: ($l.payload.name | tostring | .[0:40]),
+                     detail: ((($l.payload.input | tostring) | capture("\"cmd\"\\s*:\\s*\"(?<c>[^\"]{0,200})")? // {c: ""}) | .c | txt(140))}]
+      elif $l.type == "event_msg" and $l.payload.type == "task_complete" then
+        .ev = [$b + {hook: "Stop"} + usage(.model; .tot)]
+      else . end;
+    .ev[])'
+
+# Collapse runs of tool calls closer than 3s (same throttle the hooks use), then cut into batches of 40.
+CODEX_BATCH='
+  reduce .[] as $e ([];
+    if $e.hook == "PreToolUse" and length > 0 and .[-1].hook == "PreToolUse" and ($e.ts - .[-1].ts) < 3000
+      then . else . + [$e] end)
+  | . as $a | if length == 0 then empty else range(0; length; 40) | $a[.:. + 40] end'
+
+codex_sync_file() {   # $1 = rollout file; advances the per-file line cursor only after the hub accepted everything
+  local f="$1" done total sid cwd model events batches
+  done="$(awk -F'\t' -v p="$f" '$1 == p { print $2; exit }' "$CODEX_STATE")"; done="${done:-0}"
+  total="$(wc -l <"$f" | tr -d ' ')"
+  [ "$total" -gt "$done" ] || return 0
+  sid="$(basename "$f" .jsonl | grep -Eo '[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$')"
+  [ -n "$sid" ] || sid="$(basename "$f" .jsonl)"
+  cwd="$(head -n 40 "$f" | jq -r 'select(.type == "session_meta" or .type == "turn_context") | .payload.cwd // empty' 2>/dev/null | head -1)"
+  model="$(grep '"type":"turn_context"' "$f" | tail -1 | jq -r '.payload.model // empty' 2>/dev/null)"
+  events="$(tail -n +$((done + 1)) "$f" | head -n $((total - done)) | jq -c -R -n \
+    --arg sid "$sid" --arg cwd "$cwd" --arg model "$model" --arg prompt "${AGENT_CAL_SEND_PROMPT:-1}" \
+    "$JQ_DEFS $CODEX_SYNC" 2>/dev/null | jq -c -s "$CODEX_BATCH" 2>/dev/null)"
+  local line sent=0
+  while IFS= read -r line; do
+    [ -n "$line" ] || continue
+    post_json "$line" 25 || return 1
+    sent=$((sent + 1))
+  done <<<"$events"
+  grep -v -F "$f"$'\t' "$CODEX_STATE" >"$CODEX_STATE.tmp" 2>/dev/null || true
+  printf '%s\t%s\n' "$f" "$total" >>"$CODEX_STATE.tmp" && mv "$CODEX_STATE.tmp" "$CODEX_STATE"
+  [ "$sent" -gt 0 ] && say "codex-sync: $(basename "$f") +$((total - done)) lines, $sent batch(es)"
+  return 0
+}
+
+cmd_codex_sync() {
+  [ -f "$CONF" ] && . "$CONF"
+  command -v jq >/dev/null 2>&1 || exit 0
+  local root="${AGENT_CAL_CODEX_SESSIONS:-$HOME/.codex/sessions}" hours="${AGENT_CAL_SYNC_HOURS:-24}"
+  [ -d "$root" ] || exit 0
+  mkdir -p "$HOME_DIR"
+  CODEX_LOCK="$HOME_DIR/.codex-sync.lock"           # global, not local: the EXIT trap runs after this function returns
+  if ! mkdir "$CODEX_LOCK" 2>/dev/null; then         # another run is active; take over only if it looks dead
+    find "$CODEX_LOCK" -maxdepth 0 -mmin +5 -exec rmdir {} \; 2>/dev/null
+    mkdir "$CODEX_LOCK" 2>/dev/null || exit 0
+  fi
+  trap 'rmdir "$CODEX_LOCK" 2>/dev/null' EXIT
+  CODEX_STATE="$HOME_DIR/codex-sync.state"; touch "$CODEX_STATE"
+  local f
+  # files touched in the window; older logs are left alone
+  while IFS= read -r f; do
+    [ -n "$f" ] && { codex_sync_file "$f" || break; }
+  done < <(find "$root" -name 'rollout-*.jsonl' -mmin -$((hours * 60)) 2>/dev/null | sort)
+}
+
+SYNC_LABEL="io.agent-tracker.codex-sync"
+SYNC_PLIST="${AGENT_CAL_LAUNCHD_DIR:-$HOME/Library/LaunchAgents}/$SYNC_LABEL.plist"
+
+install_codex_sync() {   # runs cmd_codex_sync every 15s through launchd
+  if [ "${AGENT_CAL_NO_LAUNCHD:-0}" = 1 ] || [ "$(uname)" != Darwin ]; then say "  - background runner skipped (run '$INSTALLED codex-sync' yourself, or from cron)"; return; fi
+  if [ "$DRY" = 1 ]; then say "  ~ would install a launchd job ($SYNC_LABEL) running codex-sync every 15s"; return; fi
+  mkdir -p "$(dirname "$SYNC_PLIST")" "$HOME_DIR"
+  cat >"$SYNC_PLIST" <<EOF
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0"><dict>
+  <key>Label</key><string>$SYNC_LABEL</string>
+  <key>ProgramArguments</key><array><string>/bin/bash</string><string>$INSTALLED</string><string>codex-sync</string></array>
+  <key>StartInterval</key><integer>15</integer>
+  <key>RunAtLoad</key><true/>
+  <key>ProcessType</key><string>Background</string>
+  <key>StandardOutPath</key><string>$HOME_DIR/codex-sync.log</string>
+  <key>StandardErrorPath</key><string>$HOME_DIR/codex-sync.log</string>
+</dict></plist>
+EOF
+  launchctl bootout "gui/$(id -u)/$SYNC_LABEL" >/dev/null 2>&1 || true
+  launchctl bootstrap "gui/$(id -u)" "$SYNC_PLIST" 2>&1 | sed 's/^/  ! /' || true
+  say "  + Codex sync running in the background (launchd: $SYNC_LABEL, every 15s, log: $HOME_DIR/codex-sync.log)"
+}
+
+uninstall_codex_sync() {
+  [ "${AGENT_CAL_NO_LAUNCHD:-0}" = 1 ] && return
+  [ -f "$SYNC_PLIST" ] || return 0
+  [ "$DRY" = 1 ] && { say "  ~ would remove $SYNC_PLIST"; return; }
+  launchctl bootout "gui/$(id -u)/$SYNC_LABEL" >/dev/null 2>&1 || true
+  rm -f "$SYNC_PLIST" && say "  - removed the Codex sync background job"
 }
 
 # Cursor's before* hooks must answer; everything else stays silent.
@@ -326,15 +450,17 @@ cmd_setup() {
 
   if [ $have_claude = 1 ] && ask "Install Claude Code hooks into $CLAUDE_FILE?" y; then merge_hooks "$CLAUDE_FILE" claude claude "$CLAUDE_EVENTS"; fi
   if [ $have_cursor = 1 ] && ask "Install Cursor hooks into $CURSOR_FILE?" y; then merge_hooks "$CURSOR_FILE" cursor cursor "$CURSOR_EVENTS"; fi
-  if [ $have_codex  = 1 ] && ask "Install Codex hooks into $CODEX_FILE?" y; then merge_hooks "$CODEX_FILE" claude codex "$CODEX_EVENTS"; fi
+  if [ $have_codex  = 1 ] && ask "Track Codex by reading its session logs in the background (no hooks, no /hooks trust step)?" y; then
+    install_codex_sync
+    strip_hooks "$CODEX_FILE" claude     # drop any earlier Codex hook entries of ours so events are not sent twice
+  fi
   if [ $have_grok   = 1 ] && ask "Install Grok Build hooks into $GROK_FILE?" y; then merge_hooks "$GROK_FILE" claude grok "$GROK_EVENTS"; fi
 
   say ""
   say "Done. Start a new agent session (existing ones keep their old hook config) and open $url"
   if [ $have_codex = 1 ]; then
     say ""
-    say "Codex needs one extra step: it ignores new hooks until you trust them."
-    say "  Open Codex, type /hooks, and trust the agent-cal.sh hooks."
+    say "Codex: sessions (CLI, desktop app and editor) are read from ~/.codex/sessions every 15s; nothing to trust."
   fi
   if [ $have_grok = 1 ]; then
     say "Grok Build: type /hooks in Grok to check the agent-tracker hooks are loaded and trusted."
@@ -346,6 +472,7 @@ cmd_uninstall() {
   [ "${1:-}" = "--dry-run" ] && DRY=1
   strip_hooks "$CLAUDE_FILE" claude; strip_hooks "$CODEX_FILE" claude; strip_hooks "$CURSOR_FILE" cursor
   strip_hooks "$GROK_FILE" claude
+  uninstall_codex_sync
   # the Grok file is ours alone: remove it once it holds nothing else
   [ "$DRY" = 1 ] || { [ -f "$GROK_FILE" ] && jq -e '(.hooks // {}) | length == 0' "$GROK_FILE" >/dev/null 2>&1 && rm -f "$GROK_FILE"; } || true
   say "Removed agent-cal hooks. Config and spool remain in $HOME_DIR (delete the folder to wipe them)."
@@ -357,6 +484,7 @@ cmd_status() {
   for f in "$CLAUDE_FILE" "$CODEX_FILE" "$CURSOR_FILE" "$GROK_FILE"; do
     if [ -f "$f" ] && grep -q "$MARK" "$f"; then say "hooks:  installed in $f"; else say "hooks:  not installed in $f"; fi
   done
+  if [ -f "$SYNC_PLIST" ]; then say "codex:  background sync installed ($SYNC_LABEL)"; else say "codex:  background sync not installed"; fi
   say "spool:  $([ -s "$SPOOL" ] && echo "$(wc -l <"$SPOOL" | tr -d ' ') queued events" || echo empty)"
   if curl -sS -f -m 4 -o /dev/null "${AGENT_CAL_URL:-$DEFAULT_URL}/healthz" 2>/dev/null; then say "server: reachable"; else say "server: NOT reachable"; fi
 }
@@ -374,6 +502,7 @@ case "${1:-}" in
   setup)     shift; cmd_setup "$@" ;;
   uninstall) shift; cmd_uninstall "$@" ;;
   status)    cmd_status ;;
+  codex-sync) cmd_codex_sync ;;
   test)      cmd_test ;;
-  *) echo "usage: agent-cal.sh setup [--url URL --token TOKEN] | event <agent> | status | test | uninstall"; exit 2 ;;
+  *) echo "usage: agent-cal.sh setup [--url URL --token TOKEN] | event <agent> | codex-sync | status | test | uninstall"; exit 2 ;;
 esac

@@ -36,7 +36,7 @@ Useful afterwards:
 
 Only sessions started **after** setup report.
 
-**Codex needs one extra step.** Codex ignores new hooks until you trust them: open Codex, type `/hooks`, and trust the `agent-cal.sh` hooks. (Do the same in Grok Build to confirm its hooks are loaded.) Until you do, Codex sessions won't appear. Set `AGENT_CAL_SEND_PROMPT=0` in `~/.agent-tracker/config` to stop sending prompt text.
+**Codex needs no hooks.** `setup` installs a small background job (launchd, every 15 s) that reads Codex's own session logs in `~/.codex/sessions`. That covers the CLI, the ChatGPT/Codex desktop app and the editor extension, with no `/hooks` trust step and no restart, and it backfills the last 24 h. Stop it any time with `agent-cal.sh uninstall`.
 
 ---
 
@@ -82,7 +82,7 @@ bin/agent-cal.sh setup             # install (backs up each config first)
 npm install
 npm start          # http://127.0.0.1:4577, data in ./data/pglite, no login
 npm run demo       # seed a sample day
-npm test           # 45 end-to-end checks (server, hooks, usage, auth, multi-user, installer)
+npm test           # 60 end-to-end checks (server, hooks, usage, auth, multi-user, installer)
 ```
 
 If `DATABASE_URL` is exported in your shell, `npm start` uses that database. Run `unset DATABASE_URL` first to stay local. The test suite unsets it for you.
@@ -108,7 +108,7 @@ Hooks installed per agent:
 |---|---|---|
 | Claude Code | `~/.claude/settings.json` | SessionStart, UserPromptSubmit, PreToolUse, Notification, PermissionRequest, Stop, SessionEnd |
 | Cursor | `~/.cursor/hooks.json` | beforeSubmitPrompt, beforeShellExecution, afterFileEdit, stop |
-| Codex | `~/.codex/hooks.json` | SessionStart, UserPromptSubmit, PreToolUse, PermissionRequest, Stop, SessionEnd |
+| Codex | none: reads `~/.codex/sessions/**/rollout-*.jsonl` via a launchd job | prompts, tool calls, turn ends, token totals |
 | Grok Build | `~/.grok/hooks/agent-tracker.json` (our own file) | SessionStart, UserPromptSubmit, PreToolUse, Notification, Stop, SessionEnd |
 
 ### Security notes
@@ -120,5 +120,5 @@ Hooks installed per agent:
 
 ### Known limits
 
-- Hook event names are version-dependent. Claude Code and Cursor are verified on a real Mac. Codex and Grok Build follow their official docs and are tested with simulated payloads; Grok Build has not been run against a real install. Grok also reads Claude Code's and Cursor's hook files, so the script drops those duplicate copies.
+- Hook event names are version-dependent. Claude Code and Cursor are verified on a real Mac. Codex is read from its log files and verified on a real Mac; Grok Build follows xAI's docs, is tested with simulated payloads, and has not been run against a real install. Codex approval prompts aren't in its logs, so they don't raise the red marker. Grok also reads Claude Code's and Cursor's hook files, so the script drops those duplicate copies.
 - Supabase free tier and Vercel Hobby are fine for a demo; Vercel Hobby is for non-commercial use.

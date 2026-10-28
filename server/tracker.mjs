@@ -24,12 +24,14 @@ export class Tracker {
   constructor(db) { this.db = db; }
 
   /** Apply one hook payload. Returns the stored session id, or null if ignored. */
-  async ingest(p, uid, now = Date.now()) {
+  async ingest(p, uid, now = Date.now(), { raw = true } = {}) {
     const agent = AGENTS.has(p.agent) ? p.agent : 'other';
     const ev = normalize(p);
-    await this.db.query('INSERT INTO raw (at, body, user_id) VALUES ($1, $2, $3)', [now, JSON.stringify(p).slice(0, 4000), uid]);
-    await this.db.query(
-      'DELETE FROM raw WHERE id <= (SELECT COALESCE(MAX(id), 0) FROM raw) - $1::bigint', [RAW_KEEP]);
+    if (raw) {   // the debug log skips batched backfills: they would flush the live events out of it
+      await this.db.query('INSERT INTO raw (at, body, user_id) VALUES ($1, $2, $3)', [now, JSON.stringify(p).slice(0, 4000), uid]);
+      await this.db.query(
+        'DELETE FROM raw WHERE id <= (SELECT COALESCE(MAX(id), 0) FROM raw) - $1::bigint', [RAW_KEEP]);
+    }
     if (!ev) return null;
 
     const id = `${uid}:${agent}:${clip(p.session, 80) || 'unknown'}`;
