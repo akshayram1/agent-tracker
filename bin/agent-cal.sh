@@ -378,7 +378,7 @@ write_config() {   # $1 file  $2 new content; backs up once per run, shows diff 
     cp -p "$file" "$bak" && say "  backup: $bak"
   fi
   printf '%s\n' "$new" | jq . >"$file.tmp.$$" && mv "$file.tmp.$$" "$file"
-  say "  + hooks installed in $file"
+  say "  + updated $file"
 }
 
 save_config() {   # $1 url  $2 token
