@@ -84,6 +84,12 @@ cmd_event() {
   session="$(printf '%s' "$payload" | jq -r '.session' | tr -c 'A-Za-z0-9' '_' | cut -c1-60)"
   lower="$(printf '%s' "$hook" | tr '[:upper:]' '[:lower:]')"
 
+  # Cursor also runs Claude Code's hooks, with its own camelCase event names. Its own hook
+  # already reports the session, so drop the copy instead of showing it twice.
+  if [ "$agent" = claude ] && printf '%s' "$hook" | grep -q '^[a-z]'; then
+    respond cursor "$lower"; exit 0
+  fi
+
   # heartbeat hooks fire on every tool call: send at most one per 3s per session
   case "$lower" in
     pretooluse|posttooluse|beforeshellexecution|aftershellexecution|afterfileedit|beforereadfile)
