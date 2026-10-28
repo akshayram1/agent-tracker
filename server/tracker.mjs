@@ -1,5 +1,6 @@
 import { basename } from 'node:path';
 import { normalize } from './normalize.mjs';
+import { cleanUsage, costOf } from './prices.mjs';
 
 const RUNNING_STALE_MS = 10 * 60 * 1000;   // running with no activity this long -> "stale"
 const WAITING_STALE_MS = 6 * 60 * 60 * 1000;
@@ -11,6 +12,8 @@ const RAW_KEEP = 2000;
 const AGENTS = new Set(['claude', 'cursor', 'codex']);
 
 const clip = (s, n) => String(s ?? '').replace(/\s+/g, ' ').trim().slice(0, n);
+const parseList = (j) => { try { const v = JSON.parse(j || '[]'); return Array.isArray(v) ? v : []; } catch { return []; } };
+const parseObj = (j) => { try { const v = JSON.parse(j || '{}'); return v && typeof v === 'object' ? v : {}; } catch { return {}; } };
 
 export function label(agent) {
   return { claude: 'Claude', cursor: 'Cursor', codex: 'Codex' }[agent] || agent;
@@ -60,6 +63,9 @@ export class Tracker {
         if (turn) await q('UPDATE turns SET ended_at = $1, last_at = $1 WHERE id = $2', [ts, turn.id]);
         turn = null;
       };
+
+      const usage = cleanUsage(p.usage);
+      if (usage) await this.applyUsage(q, s, usage, turn?.id);
 
       switch (ev.event) {
         case 'start':
@@ -111,6 +117,72 @@ export class Tracker {
     return id;
   }
 
+  /**
+   * The hook reports cumulative per-model totals for the whole session. Store them on the session
+   * and credit the growth since the last report to the turn that just ran (or the latest turn).
+   * A total that went down (a cleared or new transcript) resets the baseline without crediting.
+   */
+  async applyUsage(q, s, usage, openTurnId) {
+    const prev = new Map(parseList(s.usage).map((u) => [u.model, u]));
+    const delta = {};
+    let tokens = 0, cost = 0;
+    for (const u of usage) {
+      const now = costOf(u);
+      tokens += now.tokens; cost += now.cost ?? 0;
+      const before = prev.get(u.model);
+      const was = before ? costOf(before) : { tokens: 0, cost: 0 };
+      const dTokens = now.tokens - was.tokens;
+      if (dTokens <= 0) continue;
+      const diff = (k) => Math.max(0, u[k] - (before?.[k] ?? 0));
+      delta[u.model] = {
+        tokens: dTokens, cost: now.cost == null ? null : Math.max(0, now.cost - (was.cost ?? 0)),
+        input: diff('input'), output: diff('output'), cache_read: diff('cache_read'),
+        cache_write: diff('cache_write_5m') + diff('cache_write_1h'),
+      };
+    }
+    await q('UPDATE sessions SET usage = $1, tokens = $2, cost = $3 WHERE id = $4', [JSON.stringify(usage), tokens, cost, s.id]);
+    if (!Object.keys(delta).length) return;
+
+    let turnId = openTurnId;
+    if (!turnId) {
+      const [last] = await q('SELECT id FROM turns WHERE session_id = $1 ORDER BY id DESC LIMIT 1', [s.id]);
+      turnId = last?.id;
+    }
+    if (!turnId) return;
+    const [t] = await q('SELECT usage FROM turns WHERE id = $1', [turnId]);
+    const merged = parseObj(t?.usage);
+    for (const [model, d] of Object.entries(delta)) {
+      const m = merged[model] ?? { tokens: 0, cost: 0, input: 0, output: 0, cache_read: 0, cache_write: 0 };
+      for (const k of ['tokens', 'input', 'output', 'cache_read', 'cache_write']) m[k] += d[k];
+      m.cost = d.cost == null || m.cost == null ? null : m.cost + d.cost;
+      merged[model] = m;
+    }
+    const sum = (k) => Object.values(merged).reduce((a, m) => a + (m[k] ?? 0), 0);
+    await q('UPDATE turns SET usage = $1, tokens = $2, cost = $3 WHERE id = $4',
+      [JSON.stringify(merged), sum('tokens'), sum('cost'), turnId]);
+  }
+
+  /** Token and cost totals for one user since a point in time, by agent and by model. */
+  async usage(uid, since) {
+    const rows = await this.db.query(
+      `SELECT t.usage, s.agent FROM turns t JOIN sessions s ON s.id = t.session_id
+        WHERE s.user_id = $1 AND t.started_at >= $2 AND t.usage IS NOT NULL`, [uid, since]);
+    const byAgent = {}, byModel = {};
+    let tokens = 0, cost = 0, unpriced = false;
+    for (const r of rows) {
+      const a = (byAgent[r.agent] ??= { agent: r.agent, tokens: 0, cost: 0, turns: 0 });
+      a.turns++;
+      for (const [model, m] of Object.entries(parseObj(r.usage))) {
+        const b = (byModel[model] ??= { model, agent: r.agent, tokens: 0, cost: 0, input: 0, output: 0, cache_read: 0, cache_write: 0, priced: true });
+        for (const k of ['tokens', 'input', 'output', 'cache_read', 'cache_write']) b[k] += m[k] ?? 0;
+        if (m.cost == null) { b.priced = false; unpriced = true; } else { b.cost += m.cost; a.cost += m.cost; cost += m.cost; }
+        a.tokens += m.tokens ?? 0; tokens += m.tokens ?? 0;
+      }
+    }
+    const desc = (x, y) => y.cost - x.cost || y.tokens - x.tokens;
+    return { since, tokens, cost, unpriced, byAgent: Object.values(byAgent).sort(desc), byModel: Object.values(byModel).sort(desc) };
+  }
+
   displayState(s, now) {
     if (s.state === 'ended' || s.ended_at) return 'ended';
     const quiet = now - s.last_at;
@@ -129,6 +201,7 @@ export class Tracker {
         id: s.id, agent: s.agent, cwd: s.cwd, project: basename(s.cwd || '') || 'unknown',
         state: this.displayState(s, now), task: s.turn_title || s.prompt || '',
         summary: s.summary || '', startedAt: s.started_at, lastAt: s.last_at,
+        tokens: s.tokens || 0, cost: s.cost || 0,
       }))
       .sort((a, b) => rank[a.state] - rank[b.state] || b.lastAt - a.lastAt);
   }
@@ -158,6 +231,7 @@ export class Tracker {
         extendedProps: {
           kind: 'turn', session: t.session_id, agent: t.agent, cwd: t.cwd, task: t.title || '', summary: t.summary || '',
           tools: t.tools, live, stale: open && !live, state: ds,
+          tokens: t.tokens || 0, cost: t.cost || 0, models: Object.keys(parseObj(t.usage)),
         },
       });
     }

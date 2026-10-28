@@ -64,6 +64,37 @@ check "expired cookie rejected"      "[ \$(code -H 'cookie: at_session=1000.AAAA
 check "logout clears the cookie"     "curl -s -D- -o /dev/null -b '$JAR' localhost:$PORT/logout | grep -qi 'max-age=0'"
 check "oversized body -> 413"        "[ \$(head -c 40000 /dev/zero | tr '\\0' a | curl -s -o /dev/null -w '%{http_code}' -X POST localhost:$PORT/events -H 'authorization: Bearer tok' --data-binary @-) = 413 ]"
 
+echo "usage"
+TR="$TMP/claude-transcript.jsonl"
+cat >"$TR" <<'EOF'
+{"type":"user","message":{"role":"user","content":"hi"}}
+{"type":"assistant","message":{"id":"m1","model":"claude-opus-5-5","usage":{"input_tokens":1000,"output_tokens":500,"cache_creation_input_tokens":2000,"cache_read_input_tokens":10000,"cache_creation":{"ephemeral_5m_input_tokens":0,"ephemeral_1h_input_tokens":2000}}}}
+{"type":"assistant","message":{"id":"m1","model":"claude-opus-5-5","usage":{"input_tokens":1000,"output_tokens":500,"cache_creation_input_tokens":2000,"cache_read_input_tokens":10000,"cache_creation":{"ephemeral_5m_input_tokens":0,"ephemeral_1h_input_tokens":2000}}}}
+{"type":"assistant","message":{"id":"m2","model":"claude-sonnet-5-5","usage":{"input_tokens":0,"output_tokens":1000000,"cache_creation_input_tokens":0,"cache_read_input_tokens":0}}}
+EOF
+echo '{"hook_event_name":"UserPromptSubmit","session_id":"u1","cwd":"/w/usage","prompt":"go"}' | "$A" event claude
+sleep 1
+jq -cn --arg t "$TR" '{hook_event_name:"Stop",session_id:"u1",cwd:"/w/usage",transcript_path:$t}' | "$A" event claude
+CX="$TMP/codex-sessions/2026/10/28"; mkdir -p "$CX"
+cat >"$CX/rollout-2026-10-28T10-00-00-cx1.jsonl" <<'EOF'
+{"type":"turn_context","payload":{"model":"gpt-5.6-sol"}}
+{"type":"event_msg","payload":{"type":"token_count","info":{"total_token_usage":{"input_tokens":1100000,"cached_input_tokens":1000000,"output_tokens":50000}}}}
+EOF
+echo '{"hook_event_name":"UserPromptSubmit","session_id":"cx1","cwd":"/w/cx","prompt":"go"}' | "$A" event codex
+sleep 1
+echo '{"hook_event_name":"Stop","session_id":"cx1","cwd":"/w/cx"}' | AGENT_CAL_CODEX_SESSIONS="$TMP/codex-sessions" "$A" event codex
+sleep 2.5
+# opus: 1000*4 + 500*20 + 2000*8 (1h write) + 10000*0.2 = 32,000 µ$ = $0.032 (duplicate line counted once)
+# sonnet: 1M output * $10 = $10.  codex: 100k*4 + 1M*0.4 + 50k*20 = $1.80
+U="$(curl -s -u x:pw localhost:$PORT/api/usage)"
+check "claude cost = \$10.032 (dedupes reply lines)" "echo '$U' | jq -e '.byAgent[] | select(.agent==\"claude\") | (.cost - 10.032 | fabs) < 0.0001' >/dev/null"
+check "codex cost = \$1.80 (found log by session id)" "echo '$U' | jq -e '.byAgent[] | select(.agent==\"codex\") | (.cost - 1.8 | fabs) < 0.0001' >/dev/null"
+check "per-model breakdown has 3 models"   "echo '$U' | jq -e '.byModel | length == 3' >/dev/null"
+check "session row carries its cost"       "curl -s -u x:pw localhost:$PORT/api/sessions | jq -e '.[] | select(.id==\"owner:codex:cx1\") | .cost > 1.79' >/dev/null"
+jq -cn --arg t "$TR" '{hook_event_name:"Stop",session_id:"u1",cwd:"/w/usage",transcript_path:$t}' | "$A" event claude
+sleep 2.5
+check "same totals again are not double-counted" "curl -s -u x:pw localhost:$PORT/api/usage | jq -e '.byAgent[] | select(.agent==\"claude\") | (.cost - 10.032 | fabs) < 0.0001' >/dev/null"
+
 echo "multi-user"
 ADD="$(curl -s -u x:pw -X POST localhost:$PORT/api/users -H 'content-type: application/json' -d '{"name":"Investor Demo"}')"
 NPW="$(echo "$ADD" | jq -r .password)"; NID="$(echo "$ADD" | jq -r .user.id)"
@@ -77,7 +108,7 @@ TOK2="$(curl -s -b "$J2" -X POST localhost:$PORT/api/token -H 'content-type: app
 curl -s -o /dev/null -X POST localhost:$PORT/events -H "authorization: Bearer $TOK2" -H 'content-type: application/json' \
   -d '{"agent":"codex","hook":"UserPromptSubmit","session":"inv1","cwd":"/x/demo","prompt":"hello"}'
 check "user's token records to their account" "curl -s -b '$J2' localhost:$PORT/api/sessions | jq -e 'length == 1 and .[0].agent == \"codex\"' >/dev/null"
-check "owner cannot see the user's sessions"  "! curl -s -u x:pw localhost:$PORT/api/sessions | jq -e 'map(select(.agent == \"codex\")) | length > 0' >/dev/null"
+check "owner cannot see the user's sessions"  "! curl -s -u x:pw localhost:$PORT/api/sessions | jq -e 'map(select(.id | endswith(\":codex:inv1\"))) | length > 0' >/dev/null"
 check "user cannot see the owner's sessions"  "! curl -s -b '$J2' localhost:$PORT/api/sessions | jq -e 'map(select(.agent == \"claude\")) | length > 0' >/dev/null"
 curl -s -o /dev/null -u x:pw -X DELETE "localhost:$PORT/api/users/$NID" -H 'content-type: application/json'
 check "removed user's cookie stops working"  "[ \$(code -b '$J2' localhost:$PORT/api/sessions) = 401 ]"

@@ -227,6 +227,10 @@ export function createApp() {
           const end = Date.parse(url.searchParams.get('end') || '') || Date.now() + 86400_000;
           return send(res, 200, await tracker.calendar(me.id, start, end));
         }
+        if (req.method === 'GET' && path === '/api/usage') {
+          const since = Date.parse(url.searchParams.get('start') || '') || Date.now() - 86400_000;
+          return send(res, 200, await tracker.usage(me.id, since));
+        }
         if (req.method === 'POST' && path === '/api/token') {
           const token = await users.newToken(me.id);
           const base = origin(req);

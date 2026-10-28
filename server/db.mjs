@@ -64,6 +64,15 @@ const SCHEMA = `
   ALTER TABLE sessions ADD COLUMN IF NOT EXISTS user_id TEXT NOT NULL DEFAULT 'owner';
   ALTER TABLE raw      ADD COLUMN IF NOT EXISTS user_id TEXT NOT NULL DEFAULT 'owner';
   CREATE INDEX IF NOT EXISTS sessions_user ON sessions(user_id, last_at);
+
+  -- token usage: the session keeps the latest cumulative per-model totals reported by the hook;
+  -- each turn keeps the per-model growth that happened during it ({model: {tokens, cost, ...}})
+  ALTER TABLE sessions ADD COLUMN IF NOT EXISTS usage TEXT;
+  ALTER TABLE sessions ADD COLUMN IF NOT EXISTS tokens BIGINT NOT NULL DEFAULT 0;
+  ALTER TABLE sessions ADD COLUMN IF NOT EXISTS cost DOUBLE PRECISION NOT NULL DEFAULT 0;
+  ALTER TABLE turns ADD COLUMN IF NOT EXISTS usage TEXT;
+  ALTER TABLE turns ADD COLUMN IF NOT EXISTS tokens BIGINT NOT NULL DEFAULT 0;
+  ALTER TABLE turns ADD COLUMN IF NOT EXISTS cost DOUBLE PRECISION NOT NULL DEFAULT 0;
 `;
 
 const INT8 = 20;

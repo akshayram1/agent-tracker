@@ -102,8 +102,20 @@ cmd_event() {
       ;;
   esac
 
+  # When a turn ends, add the session's token totals (read locally; only the numbers are sent).
+  local want_usage=0 transcript=""
+  case "$agent:$lower" in claude:stop|claude:sessionend|codex:stop) want_usage=1 ;; esac
+  [ "$want_usage" = 1 ] && transcript="$(printf '%s' "$input" | jq -r '.transcript_path // .transcriptPath // empty' 2>/dev/null)"
+
   # send in the background so the agent never waits on the network
   (
+    if [ "$want_usage" = 1 ]; then
+      local u
+      u="$(usage_for "$agent" "$transcript" "$(printf '%s' "$payload" | jq -r '.session')")"
+      if [ -n "$u" ] && [ "$u" != "[]" ]; then
+        payload="$(printf '%s' "$payload" | jq -c --argjson u "$u" '. + {usage: $u}')"
+      fi
+    fi
     if post_json "$payload"; then flush_spool
     else mkdir -p "$HOME_DIR" 2>/dev/null; printf '%s\n' "$payload" >>"$SPOOL"; fi
   ) >/dev/null 2>&1 &
@@ -111,6 +123,49 @@ cmd_event() {
 
   respond "$agent" "$lower"
   exit 0
+}
+
+# Cumulative token usage for a session, per model, as a JSON array (empty when unavailable).
+#   Claude Code: the session transcript; one reply spans several lines with the same message id,
+#                so keep the last line per id.
+#   Codex:       the latest running total in the session's rollout log.
+CLAUDE_USAGE='
+  reduce (inputs | select(.type == "assistant" and .message.usage and (.message.model // "") != "<synthetic>")) as $l
+    ({}; .[$l.message.id] = {m: $l.message.model, u: $l.message.usage})
+  | [.[]] | group_by(.m) | map({
+      model: .[0].m,
+      input:  (map(.u.input_tokens // 0) | add),
+      output: (map(.u.output_tokens // 0) | add),
+      cache_write_5m: (map(.u.cache_creation.ephemeral_5m_input_tokens
+                          // ((.u.cache_creation_input_tokens // 0) - (.u.cache_creation.ephemeral_1h_input_tokens // 0))) | add),
+      cache_write_1h: (map(.u.cache_creation.ephemeral_1h_input_tokens // 0) | add),
+      cache_read: (map(.u.cache_read_input_tokens // 0) | add)
+    })'
+CODEX_USAGE='
+  reduce inputs as $l ({model: null, t: null};
+    if $l.type == "turn_context" then .model = ($l.payload.model // .model)
+    elif $l.type == "event_msg" and $l.payload.type == "token_count" and $l.payload.info.total_token_usage
+      then .t = $l.payload.info.total_token_usage
+    else . end)
+  | if .t == null then [] else [{
+      model: (.model // "unknown"),
+      input: ((.t.input_tokens // 0) - (.t.cached_input_tokens // 0)),
+      output: (.t.output_tokens // 0),
+      cache_write_5m: (.t.cache_write_input_tokens // 0),
+      cache_write_1h: 0,
+      cache_read: (.t.cached_input_tokens // 0)
+    }] end'
+
+usage_for() {   # agent transcript-path session-id
+  local agent="$1" file="$2" sid="$3"
+  if [ "$agent" = codex ] && [ ! -f "$file" ] && [ -n "$sid" ] && [ "$sid" != unknown ]; then
+    file="$(ls -t "${AGENT_CAL_CODEX_SESSIONS:-$HOME/.codex/sessions}"/*/*/*/*"$sid".jsonl 2>/dev/null | head -1)"
+  fi
+  [ -f "$file" ] || return 0
+  case "$agent" in
+    claude) jq -n -c "$CLAUDE_USAGE" "$file" 2>/dev/null ;;
+    codex)  jq -n -c "$CODEX_USAGE" "$file" 2>/dev/null ;;
+  esac
 }
 
 # Cursor's before* hooks must answer; everything else stays silent.

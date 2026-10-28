@@ -11,6 +11,7 @@ Codex ───────┘   (redacts, never blocks)  └─ admin: add user
 
 - Each **turn** (prompt → done) is a bar on the timeline; a permission request is a red **!**.
 - Every person has their **own auto-generated password** and sees **only their own agents**.
+- **Token and dollar usage** per agent and model (Claude Code and Codex): when a turn ends, the hook reads the session's local transcript (Claude) or rollout log (Codex) and sends only the token totals. The dashboard prices them at API list rates ("API-equivalent", since subscriptions aren't billed per token). Prices live in `server/prices.mjs`; override them with `AGENT_TRACKER_PRICES`. Cursor doesn't expose token counts.
 - Hooks send short, redacted fields only (tool name, command or file path, ≤100 chars of the prompt). Secrets such as API keys, tokens and passwords are stripped on the Mac before anything is sent.
 
 ---
@@ -79,7 +80,7 @@ bin/agent-cal.sh setup             # install (backs up each config first)
 npm install
 npm start          # http://127.0.0.1:4577, data in ./data/pglite, no login
 npm run demo       # seed a sample day
-npm test           # 38 end-to-end checks (server, hooks, auth, multi-user, installer)
+npm test           # 45 end-to-end checks (server, hooks, usage, auth, multi-user, installer)
 ```
 
 If `DATABASE_URL` is exported in your shell, `npm start` uses that database. Run `unset DATABASE_URL` first to stay local. The test suite unsets it for you.
