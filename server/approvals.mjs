@@ -58,7 +58,10 @@ export class Approvals {
     const suggestion = tri.verdict === 'allow' ? 'allow' : tri.verdict === 'deny' ? 'deny' : null;
     await this.db.query('UPDATE approvals SET risk = $2, suggestion = $3, reason = $4 WHERE id = $1', [row.id, tri.risk, suggestion, clip(tri.reason, 300)]);
     await this.manager.record(uid, { ...base, tri, decision: null, decidedBy: null });
-    return { id: row.id, status: 'pending' };
+    // the rules could not settle it. If you chose a Claude judge, the hook is told to ask it (on your Mac). Dangerous
+    // requests and ones your own rules cover never go to a judge.
+    const toJudge = tri.engine === 'claude' && tri.verdict === 'ask' && tri.risk !== 'danger' && !String(tri.rule || '').startsWith('custom:');
+    return toJudge ? { id: row.id, status: 'pending', judge: await this.manager.judgeBrief(uid, tri, sess?.cwd) } : { id: row.id, status: 'pending' };
   }
 
   /**
@@ -106,6 +109,39 @@ export class Approvals {
     await this.db.query(`UPDATE approvals SET status = $3 WHERE id = $1 AND user_id = $2 AND status IN ('pending', 'allowed', 'denied')`, [id, uid, status]);
   }
 
+  /**
+   * A Claude judge's opinion on a request the rules could not settle (sent by the hook that is waiting for it).
+   * Whatever the judge says, this re-runs the rules first: a dangerous request is never approved here, and a judge
+   * can only ever approve (in Auto mode) or advise. It cannot deny on its own.
+   */
+  async judge(uid, id, decision, reason) {
+    if (!['allow', 'deny', 'escalate'].includes(decision)) throw err(400, 'decision must be allow, deny or escalate');
+    const [a] = await this.db.query('SELECT id, session_id, tool, detail, status, judged FROM approvals WHERE id = $1 AND user_id = $2', [id, uid]);
+    if (!a) throw err(404, 'no such approval');
+    if (a.status !== 'pending' || a.judged) return { applied: false, why: 'not waiting for a judge' };
+    const [sess] = await this.db.query('SELECT cwd FROM sessions WHERE id = $1', [a.session_id]);
+    const tri = await this.manager.triage(uid, { tool: a.tool, detail: a.detail, cwd: sess?.cwd || '' });
+    if (tri.off) return { applied: false, why: 'the manager is off' };
+    if (tri.risk === 'danger') return { applied: false, why: 'dangerous requests always go to you' };
+    if (tri.verdict !== 'ask') return { applied: false, why: 'your rules decide this one' };
+    const text = clip(String(reason ?? '').replace(/\s+/g, ' ').trim(), 200) || 'no reason given';
+    const now = Date.now();
+    await this.db.query('UPDATE approvals SET judged = true WHERE id = $1', [id]);
+    if (decision === 'allow' && tri.mode === 'auto') {
+      const r = await this.db.query(
+        `UPDATE approvals SET status = 'allowed', decided_at = $2, auto = true, reason = $3, risk = 'low', suggestion = 'allow' WHERE id = $1 AND status = 'pending' RETURNING id`,
+        [id, now, `Claude: ${text}`]);
+      if (!r.length) return { applied: false, why: 'answered meanwhile' };
+      await this.manager.annotate(id, { suggestion: 'allow', reason: `Claude: ${text}`, decision: 'allow', decidedBy: 'claude' });
+      return { applied: 'approved' };
+    }
+    const suggestion = decision === 'allow' ? 'allow' : decision === 'deny' ? 'deny' : null;
+    const shown = decision === 'escalate' ? `Claude was unsure: ${text}` : `Claude: ${text}`;
+    await this.db.query('UPDATE approvals SET suggestion = $2, reason = $3 WHERE id = $1', [id, suggestion, shown]);
+    await this.manager.annotate(id, { suggestion, reason: shown });
+    return { applied: decision === 'escalate' ? 'escalated' : 'suggested' };
+  }
+
   /** Approve a chat's next request (kind 'once') or a safe tool for the next 15 minutes (kind 'timed'). */
   async preapprove(uid, session, tool, kind) {
     const t = clip(tool, 60).trim();
@@ -137,11 +173,11 @@ export class Approvals {
 
   async pending(uid) {
     const rows = await this.db.query(
-      `SELECT a.id, a.session_id, a.tool, a.detail, a.at, a.risk, a.suggestion, a.reason, s.agent, s.cwd FROM approvals a LEFT JOIN sessions s ON s.id = a.session_id
+      `SELECT a.id, a.session_id, a.tool, a.detail, a.at, a.risk, a.suggestion, a.reason, a.judged, s.agent, s.cwd FROM approvals a LEFT JOIN sessions s ON s.id = a.session_id
         WHERE a.user_id = $1 AND a.status = 'pending' AND a.at > $2 ORDER BY a.at DESC LIMIT 20`, [uid, Date.now() - WAIT_MS]);
     return rows.map((r) => ({
       id: r.id, session: r.session_id, agent: r.agent || r.session_id.split(':')[1], project: basename(r.cwd || '') || 'session',
-      tool: r.tool, detail: r.detail, at: r.at, risk: r.risk || null, suggestion: r.suggestion || null, reason: r.reason || '',
+      tool: r.tool, detail: r.detail, at: r.at, risk: r.risk || null, suggestion: r.suggestion || null, reason: r.reason || '', judged: Boolean(r.judged),
     }));
   }
 

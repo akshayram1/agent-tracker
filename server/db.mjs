@@ -136,6 +136,9 @@ const SCHEMA = `
     mode     TEXT NOT NULL DEFAULT 'suggest',     -- off | suggest | auto
     classes  TEXT NOT NULL DEFAULT '{}'           -- JSON: which built-in safe classes are switched on
   );
+  ALTER TABLE manager_settings ADD COLUMN IF NOT EXISTS engine TEXT NOT NULL DEFAULT 'rules';        -- rules | claude
+  ALTER TABLE manager_settings ADD COLUMN IF NOT EXISTS instructions TEXT NOT NULL DEFAULT '';
+  ALTER TABLE approvals ADD COLUMN IF NOT EXISTS judged BOOLEAN NOT NULL DEFAULT false;               -- a Claude judge has already looked at it
   CREATE TABLE IF NOT EXISTS manager_rules (
     id          BIGSERIAL PRIMARY KEY,
     user_id     TEXT NOT NULL,

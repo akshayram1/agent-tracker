@@ -470,6 +470,99 @@ check "an unknown class is rejected"                  "[ \$(curl -s -o /dev/null
 check "manager endpoints need the login"              "[ \$(curl -s -o /dev/null -w '%{http_code}' localhost:$PORT/api/manager) = 401 ]"
 "$A" disable-replies >/dev/null
 
+echo "Claude as manager (fake claude on PATH)"
+"$A" enable-replies --yes >/dev/null
+"$A" enable-manager --yes >/dev/null
+mkdir -p "$TMP/jbin"
+cat >"$TMP/jbin/claude" <<EOF
+#!/bin/bash
+{ for a in "\$@"; do printf 'ARG[%s]\n' "\$a"; done; printf 'ENV[MANAGER_RUN=%s]\n' "\${AGENT_CAL_MANAGER_RUN:-}"; printf '=====\n'; } >>"$TMP/judge.args"
+case "\${FAKE_JUDGE:-allow}" in
+  garbage) echo 'not json at all'; exit 0 ;;
+  fail) exit 1 ;;
+  *) jq -cn --arg d "\${FAKE_JUDGE:-allow}" '{result: ("\`\`\`json\n" + ({decision:\$d, reason:"routine build step"} | tojson) + "\n\`\`\`")}' ;;
+esac
+EOF
+chmod +x "$TMP/jbin/claude"; : >"$TMP/judge.args"; rm -f "$TMP"/home/.judge-*
+calls() { grep -c '^=====$' "$TMP/judge.args"; }
+jhook() { jq -cn --arg s "${4:-cj1}" --arg c "$1" '{hook_event_name:"PermissionRequest",session_id:$s,cwd:"/w/cj",tool_name:"Bash",tool_input:{command:$c}}' |
+          AGENT_CAL_DELIVER_PATH="$TMP/jbin:$PATH" AGENT_CAL_APPROVE_WAIT=$2 FAKE_JUDGE=${3:-allow} "$A" event claude; }
+mset '{"mode":"suggest","engine":"claude","instructions":"Never touch prod. Build and test commands are fine.","classes":{"read":true,"web":true,"safe_bash":true,"project_write":false}}' >/dev/null
+post_ev '{"agent":"claude","hook":"Stop","session":"cj1","cwd":"/w/cj","final":"Idle."}'
+wait_judged() { for _ in $(seq 1 60); do J="$(top)"; echo "$J" | jq -e '.judged == true' >/dev/null 2>&1 && return 0; sleep 0.4; done; return 1; }
+
+# suggest mode: Claude advises, a person still decides
+( jhook 'npm run build' 8 allow >"$TMP/j1.out" ) & JP=$!
+wait_judged; J1="$J"; wait $JP
+check "an unclear request is judged by Claude and shown as its suggestion" "echo '$J1' | jq -e '.suggestion == \"allow\" and .judged == true and (.reason | startswith(\"Claude: routine build step\"))' >/dev/null"
+check "in suggest mode nothing is approved for you"        "[ ! -s '$TMP/j1.out' ]"
+check "the judge runs tool-less, on the cheap model, with no saved session" "grep -q 'ARG\[--tools\]' '$TMP/judge.args' && grep -A1 -- 'ARG\[--tools\]' '$TMP/judge.args' | grep -q 'ARG\[\]' && grep -q 'ARG\[haiku\]' '$TMP/judge.args' && grep -q 'ARG\[--no-session-persistence\]' '$TMP/judge.args'"
+check "the judge is told your standing instructions, the request and that it is data" "grep -q 'Never touch prod' '$TMP/judge.args' && grep -q 'tool: Bash' '$TMP/judge.args' && grep -q 'detail: npm run build' '$TMP/judge.args' && grep -q 'untrusted data' '$TMP/judge.args'"
+check "the judge run carries the marker that keeps our hooks quiet" "grep -q 'ENV\[MANAGER_RUN=1\]' '$TMP/judge.args'"
+check "the judgement is recorded in the log"               "curl -s -u x:pw localhost:$PORT/api/manager/log | jq -e '[.[] | select(.detail == \"npm run build\" and .suggestion == \"allow\" and (.reason | startswith(\"Claude\")))] | length >= 1' >/dev/null"
+
+# auto mode: Claude's allow becomes the answer
+mset '{"mode":"auto"}' >/dev/null
+t0=$(date +%s); out="$(jhook 'npm run build' 20 allow)"; dt=$(( $(date +%s) - t0 ))
+check "auto: Claude's allow reaches the agent without a click" "echo '$out' | jq -e '.hookSpecificOutput.decision.behavior == \"allow\"' >/dev/null && [ $dt -le 12 ]"
+check "it is logged as decided by Claude"                 "curl -s -u x:pw localhost:$PORT/api/manager/log | jq -e '[.[] | select(.decidedBy == \"claude\" and .decision == \"allow\")] | length >= 1' >/dev/null"
+check "the stats count it"                                "curl -s -u x:pw localhost:$PORT/api/manager | jq -e '.stats.claude >= 1' >/dev/null"
+
+# Claude cannot deny on its own, and an unsure Claude hands over to you
+( jhook 'npm run deploy-staging' 8 deny >"$TMP/j2.out" ) & JP=$!; wait_judged; J2="$J"; wait $JP
+check "a deny from Claude is only advice, never an answer" "echo '$J2' | jq -e '.suggestion == \"deny\"' >/dev/null && [ ! -s '$TMP/j2.out' ]"
+( jhook 'npm run codegen' 8 escalate >"$TMP/j3.out" ) & JP=$!; wait_judged; J3="$J"; wait $JP
+check "an unsure Claude says so and leaves it to you"     "echo '$J3' | jq -e '.suggestion == null and (.reason | startswith(\"Claude was unsure\"))' >/dev/null && [ ! -s '$TMP/j3.out' ]"
+( jhook 'npm run lint' 6 garbage >"$TMP/j4.out" ) & JP=$!; sleep 3; J4="$(top)"; wait $JP
+check "an unreadable answer changes nothing"              "echo '$J4' | jq -e '.judged == false and .suggestion == null' >/dev/null && [ ! -s '$TMP/j4.out' ]"
+( jhook 'npm run lint2' 6 fail >"$TMP/j5.out" ) & JP=$!; sleep 3; J5="$(top)"; wait $JP
+check "a failing claude run changes nothing"              "echo '$J5' | jq -e '.judged == false' >/dev/null && [ ! -s '$TMP/j5.out' ]"
+
+# what never reaches Claude
+N0=$(calls)
+( jhook 'rm -rf build' 4 allow >/dev/null ) & JP=$!; sleep 2.5; wait $JP
+check "a dangerous request is never sent to Claude"       "[ $(calls) = $N0 ]"
+( jhook 'ls -la' 4 allow >/dev/null ) & JP=$!; sleep 2.5; wait $JP
+check "a request the rules settle is not sent to Claude"  "[ $(calls) = $N0 ]"
+RID2="$(api_post /api/manager/rules '{"tool":"Bash","kind":"prefix","pattern":"npm run","action":"ask"}' | jq -r .id)"
+( jhook 'npm run build' 4 allow >/dev/null ) & JP=$!; sleep 2.5; wait $JP
+check "a request your own rule covers is not sent to Claude" "[ $(calls) = $N0 ]"
+api_post /api/manager/rules/delete "{\"id\":$RID2}" >/dev/null
+mset '{"engine":"rules"}' >/dev/null
+( jhook 'npm run build' 4 allow >/dev/null ) & JP=$!; sleep 2.5; wait $JP
+check "with the rules-only engine nothing is sent to Claude" "[ $(calls) = $N0 ]"
+mset '{"engine":"claude","mode":"suggest"}' >/dev/null
+"$A" disable-manager >/dev/null
+( jhook 'npm run build' 4 allow >/dev/null ) & JP=$!; sleep 2.5; wait $JP
+check "with Claude-as-manager off on this Mac nothing is sent" "[ $(calls) = $N0 ]"
+"$A" enable-manager --yes >/dev/null
+echo '{"hook_event_name":"UserPromptSubmit","session_id":"mr1","cwd":"/w/mr","prompt":"x"}' | AGENT_CAL_MANAGER_RUN=1 "$A" event claude
+sleep 1.5
+check "the judge's own run never shows up as an agent session" "! curl -s -u x:pw localhost:$PORT/api/sessions | jq -e 'map(select(.id | endswith(\":mr1\"))) | length > 0' >/dev/null"
+rm -f "$TMP"/home/.judge-*; N1=$(calls)
+( jhook 'npm run a1' 5 allow >/dev/null ) & JP=$!; sleep 3; wait $JP
+( AGENT_CAL_MANAGER_MAX_PER_HOUR=1 jhook 'npm run a2' 5 allow >/dev/null ) & JP=$!; sleep 3; wait $JP
+check "the hourly cap limits how many judgements are made" "[ $(( $(calls) - N1 )) = 1 ]"
+
+# the hub does not trust the judge
+jdg() { curl -s -X POST "localhost:$PORT/api/approvals/judge" -H 'authorization: Bearer tok' -H 'content-type: application/json' -d "$(jq -cn --argjson id "$1" --arg d "$2" '{id:$id,decision:$d}')"; }
+DAN="$(mreq Bash 'git push --force' cj1 | jq -r .id)"
+R_DAN="$(jdg "$DAN" allow)"
+check "the hub refuses a judge's allow for a dangerous request" "echo '$R_DAN' | jq -e '.applied == false and (.why | contains(\"dangerous\"))' >/dev/null"
+check "…and the request is still waiting for you"         "curl -s -u x:pw localhost:$PORT/api/approvals | jq -e --argjson i $DAN 'map(select(.id == \$i)) | length == 1' >/dev/null"
+SAFE="$(mreq Bash 'git status' cj1 | jq -r .id)"
+R_SAFE="$(jdg "$SAFE" deny)"
+check "the hub ignores a judge on a request the rules decide" "echo '$R_SAFE' | jq -e '.applied == false' >/dev/null"
+R_BAD="$(curl -s -o /dev/null -w '%{http_code}' -X POST localhost:$PORT/api/approvals/judge -H 'authorization: Bearer tok' -H 'content-type: application/json' -d "{\"id\":$SAFE,\"decision\":\"yes please\"}")"
+check "a bad verdict is rejected"                       "[ '$R_BAD' = 400 ]"
+check "judging needs the Bearer token"                  "[ \$(curl -s -o /dev/null -w '%{http_code}' -X POST localhost:$PORT/api/approvals/judge -H 'content-type: application/json' -d '{}') = 401 ]"
+check "a bad engine is rejected"                        "[ \$(curl -s -o /dev/null -w '%{http_code}' -u x:pw -X POST localhost:$PORT/api/manager/settings -H 'content-type: application/json' -d '{\"engine\":\"gpt\"}') = 400 ]"
+LONG="$(head -c 2100 /dev/zero | tr '\0' a)"
+R_LONG="$(curl -s -o /dev/null -w '%{http_code}' -u x:pw -X POST localhost:$PORT/api/manager/settings -H 'content-type: application/json' -d "{\"instructions\":\"$LONG\"}")"
+check "over-long instructions are rejected"             "[ '$R_LONG' = 400 ]"
+mset '{"engine":"rules","mode":"suggest","instructions":""}' >/dev/null
+"$A" disable-manager >/dev/null; "$A" disable-replies >/dev/null
+
 echo "multi-user"
 ADD="$(curl -s -u x:pw -X POST localhost:$PORT/api/users -H 'content-type: application/json' -d '{"name":"Investor Demo"}')"
 NPW="$(echo "$ADD" | jq -r .password)"; NID="$(echo "$ADD" | jq -r .user.id)"

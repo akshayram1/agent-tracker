@@ -593,6 +593,8 @@ function renderApprovals() {
         <span class="ap-tool" style="margin-left:auto">${esc(a.tool || 'tool')}</span></div>
       <div class="ap-cmd">${esc(a.detail || '(no details)')}</div>
       ${a.risk === 'danger' ? `<div class="ap-sugg danger"><b>⚠ Check this one.</b> ${esc(a.reason)}</div>`
+        : a.judged && a.suggestion === 'allow' ? `<div class="ap-sugg ok"><b>Claude suggests approving.</b> ${esc(a.reason.replace(/^Claude:\s*/, ''))}</div>`
+        : a.judged && a.suggestion === 'deny' ? `<div class="ap-sugg danger"><b>Claude suggests denying.</b> ${esc(a.reason.replace(/^Claude:\s*/, ''))}</div>`
         : a.suggestion === 'allow' ? `<div class="ap-sugg ok"><b>Looks safe:</b> ${esc(a.reason)}</div>`
         : a.reason ? `<div class="ap-sugg note">${esc(a.reason)}</div>` : ''}
       <div class="ap-actions">
@@ -1093,20 +1095,21 @@ async function loadManager() {
 function outcome(l) {
   const ok = (t) => `<span class="chip ok">${t}</span>`, no = (t) => `<span class="chip no">${t}</span>`, dim = (t) => `<span class="chip dim">${t}</span>`;
   if (l.decidedBy === 'auto') return l.decision === 'allow' ? ok('Auto-approved') : no('Blocked by your rule');
+  if (l.decidedBy === 'claude') return ok('Approved by Claude');
   if (l.decidedBy === 'you') return `${l.decision === 'allow' ? ok('You approved') : no('You denied')}${l.suggestion ? (l.suggestion === l.decision ? ' <span class="sub">· as suggested</span>' : ' <span class="sub">· you overrode the suggestion</span>') : ''}`;
   if (l.decidedBy === 'ahead rule') return ok('Approved ahead');
   if (l.decidedBy === 'expired') return dim('Not answered');
   return `<span class="chip wait">Waiting for you</span>`;
 }
 function renderManager() {
-  const m = mgr, st = m.stats, pct = st.total ? Math.round(st.auto / st.total * 100) : 0;
+  const m = mgr, st = m.stats, pct = st.total ? Math.round((st.auto + st.claude) / st.total * 100) : 0;
   const agree = st.suggested ? `${st.agreed} of ${st.suggested}` : '—';
   $('mgrBody').innerHTML = `
     <div>
       <h2>Today</h2>
       <div class="mgr-stats">
         <div class="mgr-stat"><div class="k">Requests</div><div class="v">${st.total}</div></div>
-        <div class="mgr-stat"><div class="k">Handled without you</div><div class="v">${st.auto}<span class="sub" style="font-size:13px;font-weight:500"> · ${pct}%</span></div></div>
+        <div class="mgr-stat"><div class="k">Handled without you</div><div class="v">${st.auto + st.claude}<span class="sub" style="font-size:13px;font-weight:500"> · ${pct}%${st.claude ? ` · ${st.claude} by Claude` : ''}</span></div></div>
         <div class="mgr-stat"><div class="k">You agreed with</div><div class="v">${agree}</div></div>
         <div class="mgr-stat"><div class="k">Flagged risky</div><div class="v">${st.risky}</div></div>
       </div>
@@ -1116,6 +1119,22 @@ function renderManager() {
       <p class="lead">Start with Suggest. Once the log below shows you agreeing with what it recommends, switch to Auto.</p>
       <div class="modes">${Object.entries(MODE_INFO).map(([k, [name, desc]]) => `
         <button class="mode" data-mode="${k}" aria-pressed="${m.mode === k}"><b>${name}</b><span>${desc}</span></button>`).join('')}</div>
+    </div>
+    <div>
+      <h2>Who looks at the unclear ones?</h2>
+      <p class="lead">The rules settle the obvious cases instantly. For requests they can't judge, you can have a fresh Claude on your Mac take a look. It uses your own Claude subscription (no API key), takes about 6 to 15 seconds, and only ever answers allow, deny or unsure. It can never approve anything dangerous, and it can't deny on its own.</p>
+      <div class="modes" style="grid-template-columns:repeat(2,minmax(0,1fr))">
+        <button class="mode" data-engine="rules" aria-pressed="${m.engine === 'rules'}"><b>Rules only</b><span>The rules decide what they can; everything else waits for you.</span></button>
+        <button class="mode" data-engine="claude" aria-pressed="${m.engine === 'claude'}"><b>Claude on my Mac</b><span>Unclear requests are judged by a tool-less Claude run. In Auto mode its "allow" approves; otherwise it only advises.</span></button>
+      </div>
+      ${m.engine === 'claude' ? `
+      <div style="margin-top:12px">
+        <div class="sub" style="font-weight:700;margin-bottom:4px">Standing instructions for Claude</div>
+        <textarea id="mgrInstr" rows="4" maxlength="2000" style="width:100%;padding:10px 12px;border:1px solid var(--line);border-radius:10px;background:var(--bg);color:var(--ink);font:inherit"
+          placeholder="e.g. I'm building a blog. Anything inside ~/blog is fine. Never touch prod, never publish, ask me before installing packages.">${esc(m.instructions)}</textarea>
+        <div style="display:flex;gap:10px;align-items:center;margin-top:8px"><button class="btn" id="mgrInstrSave">Save instructions</button>
+          <span class="sub">Each Mac must opt in once: <code>~/.agent-tracker/agent-cal.sh enable-manager</code>. Claude also sees your last few answers as examples.</span></div>
+      </div>` : ''}
     </div>
     <div>
       <h2>What counts as safe</h2>
@@ -1154,8 +1173,11 @@ function renderManager() {
 }
 $('mgrBody').addEventListener('click', async (e) => {
   const mode = e.target.closest('[data-mode]'), del = e.target.closest('[data-del-rule]'), stop = e.target.closest('[data-stop]');
+  const engine = e.target.closest('[data-engine]'), saveI = e.target.closest('#mgrInstrSave');
   try {
-    if (mode) { await api('/api/manager/settings', { method: 'POST', body: { mode: mode.dataset.mode } }); toast(`Manager: ${MODE_INFO[mode.dataset.mode][0]}`); }
+    if (engine) { await api('/api/manager/settings', { method: 'POST', body: { engine: engine.dataset.engine } }); toast(engine.dataset.engine === 'claude' ? 'Claude will look at the unclear ones' : 'Rules only'); }
+    else if (saveI) { await api('/api/manager/settings', { method: 'POST', body: { instructions: $('mgrInstr').value } }); toast('Instructions saved'); }
+    else if (mode) { await api('/api/manager/settings', { method: 'POST', body: { mode: mode.dataset.mode } }); toast(`Manager: ${MODE_INFO[mode.dataset.mode][0]}`); }
     else if (del) { await api('/api/manager/rules/delete', { method: 'POST', body: { id: Number(del.dataset.delRule) } }); toast('Rule removed'); }
     else if (stop) { await api('/api/manager/stop', { method: 'POST', body: { id: Number(stop.dataset.stop) } }); toast('Won\'t auto-approve that kind any more'); }
     else return;

@@ -237,6 +237,12 @@ export function createApp() {
         const id = Number(path.split('/').pop()), wait = Number(url.searchParams.get('wait')) || 0;
         return send(res, 200, wait ? await approvals.waitStatus(who.id, id, wait * 1000) : await approvals.status(who.id, id));
       }
+      if (path === '/api/approvals/judge' && req.method === 'POST') {
+        const who = await tokenUser(req, users);
+        if (!who) return send(res, 401, { error: 'bad token' });
+        const { id, decision, reason } = await readJson(req);
+        return send(res, 200, await approvals.judge(who.id, Number(id), String(decision || ''), reason));
+      }
       if (path === '/api/approvals/finish' && req.method === 'POST') {
         const who = await tokenUser(req, users);
         if (!who) return send(res, 401, { error: 'bad token' });

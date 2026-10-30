@@ -4,6 +4,8 @@ import { basename } from 'node:path';
 import { classify, CLASSES, DEFAULT_CLASSES } from './policy.mjs';
 
 const MODES = new Set(['off', 'suggest', 'auto']);
+const ENGINES = new Set(['rules', 'claude']);
+const MAX_INSTRUCTIONS = 2000;
 const MAX_RULES = 50;
 const err = (status, message) => Object.assign(new Error(message), { status });
 const clip = (s, n) => String(s ?? '').slice(0, n);
@@ -13,25 +15,28 @@ export class Manager {
   constructor(db) { this.db = db; }
 
   async settings(uid) {
-    const [r] = await this.db.query('SELECT mode, classes FROM manager_settings WHERE user_id = $1', [uid]);
+    const [r] = await this.db.query('SELECT mode, classes, engine, instructions FROM manager_settings WHERE user_id = $1', [uid]);
     const saved = parse(r?.classes);
     const classes = {};
     for (const k of Object.keys(CLASSES)) classes[k] = typeof saved[k] === 'boolean' ? saved[k] : DEFAULT_CLASSES[k];
-    return { mode: r?.mode || 'suggest', classes };
+    return { mode: r?.mode || 'suggest', classes, engine: r?.engine || 'rules', instructions: r?.instructions || '' };
   }
 
-  async setSettings(uid, { mode, classes }) {
+  async setSettings(uid, { mode, classes, engine, instructions }) {
     const cur = await this.settings(uid);
     if (mode !== undefined && !MODES.has(mode)) throw err(400, 'mode must be off, suggest or auto');
-    const next = { mode: mode ?? cur.mode, classes: { ...cur.classes } };
+    if (engine !== undefined && !ENGINES.has(engine)) throw err(400, 'engine must be rules or claude');
+    if (instructions !== undefined && String(instructions).length > MAX_INSTRUCTIONS) throw err(400, `instructions are limited to ${MAX_INSTRUCTIONS} characters`);
+    const next = { mode: mode ?? cur.mode, classes: { ...cur.classes }, engine: engine ?? cur.engine,
+      instructions: instructions === undefined ? cur.instructions : String(instructions).trim() };
     for (const [k, v] of Object.entries(classes || {})) {
       if (!(k in CLASSES)) throw err(400, `unknown class ${k}`);
       next.classes[k] = Boolean(v);
     }
     await this.db.query(
-      `INSERT INTO manager_settings (user_id, mode, classes) VALUES ($1, $2, $3)
-       ON CONFLICT (user_id) DO UPDATE SET mode = EXCLUDED.mode, classes = EXCLUDED.classes`,
-      [uid, next.mode, JSON.stringify(next.classes)]);
+      `INSERT INTO manager_settings (user_id, mode, classes, engine, instructions) VALUES ($1, $2, $3, $4, $5)
+       ON CONFLICT (user_id) DO UPDATE SET mode = EXCLUDED.mode, classes = EXCLUDED.classes, engine = EXCLUDED.engine, instructions = EXCLUDED.instructions`,
+      [uid, next.mode, JSON.stringify(next.classes), next.engine, next.instructions]);
     return next;
   }
 
@@ -63,10 +68,27 @@ export class Manager {
 
   /** Judge a request. mode 'off' skips judging so nothing about the request changes. */
   async triage(uid, req) {
-    const { mode, classes } = await this.settings(uid);
+    const { mode, classes, engine, instructions } = await this.settings(uid);
     if (mode === 'off') return { mode, off: true };
     const verdict = classify(req, classes, await this.rules(uid));
-    return { mode, off: false, ...verdict };
+    return { mode, engine, instructions, off: false, ...verdict };
+  }
+
+  /** What a Claude judge on your Mac is shown besides the request: your standing instructions and your recent answers. */
+  async judgeBrief(uid, tri, cwd) {
+    const recent = (await this.db.query(
+      `SELECT tool, detail, decision FROM manager_log WHERE user_id = $1 AND decided_by = 'you' AND decision IS NOT NULL ORDER BY id DESC LIMIT 8`, [uid]))
+      .map((r) => ({ tool: r.tool, detail: clip(r.detail, 160), decision: r.decision }));
+    return { instructions: tri.instructions || '', recent, project: basename(cwd || '') || 'session', cwd: cwd || '' };
+  }
+
+  /** The judge's view, recorded next to the request it looked at. */
+  async annotate(approvalId, { suggestion, reason, decision, decidedBy }) {
+    await this.db.query(
+      `UPDATE manager_log SET suggestion = COALESCE($2, suggestion), reason = COALESCE($3, reason),
+              decision = COALESCE($4, decision), decided_by = COALESCE($5, decided_by)
+        WHERE approval_id = $1 AND decided_by IS NULL`,
+      [approvalId, suggestion ?? null, reason ? clip(reason, 200) : null, decision ?? null, decidedBy ?? null]);
   }
 
   async record(uid, { sessionId, agent, cwd, tool, detail, tri, decision, decidedBy, approvalId }) {
@@ -101,6 +123,7 @@ export class Manager {
     const [r] = await this.db.query(
       `SELECT COUNT(*)::int AS total,
               COUNT(*) FILTER (WHERE decided_by = 'auto')::int AS auto,
+              COUNT(*) FILTER (WHERE decided_by = 'claude')::int AS claude,
               COUNT(*) FILTER (WHERE decided_by = 'you')::int AS you,
               COUNT(*) FILTER (WHERE decided_by = 'you' AND suggestion IS NOT NULL)::int AS suggested,
               COUNT(*) FILTER (WHERE decided_by = 'you' AND suggestion IS NOT NULL AND suggestion = decision)::int AS agreed,
