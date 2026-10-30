@@ -166,7 +166,9 @@ mk_transcript "$TMP/t2.jsonl" "All done. I deployed the change."
 jq -cn --arg t "$TMP/t2.jsonl" --arg c "$TMP/ibproj" '{hook_event_name:"Stop",session_id:"ib2",cwd:$c,transcript_path:$t}' | "$A" event claude
 mk_transcript "$TMP/t3.jsonl" "Finished the refactor."
 jq -cn --arg t "$TMP/t3.jsonl" '{hook_event_name:"Stop",session_id:"ib3",cwd:"/w/nowhere",transcript_path:$t}' | "$A" event claude
+jq -cn '{hook_event_name:"Stop",session_id:"ib4",cwd:"/w/inbox4",last_assistant_message:"Picked from the payload, not the file. Okay?"}' | "$A" event claude
 sleep 3
+check "Stop payload's last_assistant_message is used (no transcript needed)" "curl -s -u x:pw 'localhost:$PORT/api/inbox/thread?session=owner:claude:ib4&read=0' | jq -e '.messages[0].text | startswith(\"Picked from the payload\")' >/dev/null"
 IB="$(curl -s -u x:pw localhost:$PORT/api/inbox)"
 check "agent's last message lands in the inbox"   "echo '$IB' | jq -e '.threads | map(select(.session==\"owner:claude:ib1\")) | length == 1' >/dev/null"
 check "a trailing question is flagged as waiting" "echo '$IB' | jq -e '.threads[] | select(.session==\"owner:claude:ib1\") | .waiting and .unread == 1 and .canReply' >/dev/null"

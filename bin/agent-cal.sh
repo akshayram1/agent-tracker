@@ -79,6 +79,11 @@ cmd_event() {
   # shellcheck disable=SC1090
   [ -f "$CONF" ] && . "$CONF"
   command -v jq >/dev/null 2>&1 || exit 0
+  # AGENT_CAL_DEBUG=1 records only which fields each hook delivers (names, never content)
+  if [ -n "${AGENT_CAL_DEBUG:-}" ]; then
+    mkdir -p "$HOME_DIR"
+    printf '%s' "$input" | jq -c --arg a "$agent" '{agent: $a, hook: (.hook_event_name // .hookEventName), keys: keys, transcript: ((.transcript_path // "") != "")}' >>"$HOME_DIR/debug-events.jsonl" 2>/dev/null
+  fi
 
   local payload
   payload="$(printf '%s' "$input" | jq -c --arg agent "$agent" --arg now "$(date +%s)" \
@@ -118,9 +123,12 @@ cmd_event() {
   [ "$want_usage" = 1 ] && transcript="$(printf '%s' "$input" | jq -r '.transcript_path // .transcriptPath // empty' 2>/dev/null)"
 
   # The agent's last message (a question, or the end result) goes to the inbox. Redacted, clipped to 4000 chars.
+  # Claude's Stop payload carries the message itself (last_assistant_message). The transcript is only a fallback:
+  # it may not be flushed to disk yet when the hook fires.
   local final=""
-  if [ "$agent:$lower" = claude:stop ] && [ "${AGENT_CAL_SEND_OUTPUT:-1}" = 1 ] && [ -f "$transcript" ]; then
-    final="$(last_claude_text "$transcript")"
+  if [ "$agent:$lower" = claude:stop ] && [ "${AGENT_CAL_SEND_OUTPUT:-1}" = 1 ]; then
+    final="$(printf '%s' "$input" | jq -r "$JQ_DEFS (.last_assistant_message // \"\") | keep(4000)" 2>/dev/null)"
+    [ -n "$final" ] || { [ -f "$transcript" ] && final="$(last_claude_text "$transcript")"; }
   fi
 
   # send in the background so the agent never waits on the network
