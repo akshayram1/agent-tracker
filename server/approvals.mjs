@@ -38,13 +38,13 @@ export class Approvals {
     if (rule) {
       await this.db.query('UPDATE approval_rules SET uses = uses + 1, used = used OR kind = \'once\' WHERE id = $1', [rule.id]);
       await this.db.query(`UPDATE approvals SET status = 'allowed', decided_at = $2 WHERE id = $1`, [row.id, now]);
-      await this.manager?.record(uid, { ...base, tri: null, decision: 'allow', decidedBy: 'ahead rule' });
+      if (await this.manager?.isManaged(uid, id)) await this.manager.record(uid, { ...base, tri: null, decision: 'allow', decidedBy: 'ahead rule' });
       return { id: row.id, status: 'allowed', rule: rule.kind };
     }
     if (!this.manager) return { id: row.id, status: 'pending' };
 
     // the manager's rules look at it first: clearly safe ones can be approved without you, risky ones are flagged
-    const tri = await this.manager.triage(uid, { tool: clip(tool, 60), detail: clip(detail, 1500), cwd: sess?.cwd || '' });
+    const tri = await this.manager.triage(uid, { sessionId: id, tool: clip(tool, 60), detail: clip(detail, 1500), cwd: sess?.cwd || '' });
     if (tri.off) return { id: row.id, status: 'pending' };
     const auto = tri.mode === 'auto' && (tri.verdict === 'allow' || tri.verdict === 'deny');
     if (auto) {
@@ -120,8 +120,8 @@ export class Approvals {
     if (!a) throw err(404, 'no such approval');
     if (a.status !== 'pending' || a.judged) return { applied: false, why: 'not waiting for a judge' };
     const [sess] = await this.db.query('SELECT cwd FROM sessions WHERE id = $1', [a.session_id]);
-    const tri = await this.manager.triage(uid, { tool: a.tool, detail: a.detail, cwd: sess?.cwd || '' });
-    if (tri.off) return { applied: false, why: 'the manager is off' };
+    const tri = await this.manager.triage(uid, { sessionId: a.session_id, tool: a.tool, detail: a.detail, cwd: sess?.cwd || '' });
+    if (tri.off) return { applied: false, why: tri.unmanaged ? 'the manager does not work on this conversation' : 'the manager is off' };
     if (tri.risk === 'danger') return { applied: false, why: 'dangerous requests always go to you' };
     if (tri.verdict !== 'ask') return { applied: false, why: 'your rules decide this one' };
     const text = clip(String(reason ?? '').replace(/\s+/g, ' ').trim(), 200) || 'no reason given';
@@ -171,6 +171,23 @@ export class Approvals {
     if (!r.length) throw err(404, 'no such rule');
   }
 
+  /**
+   * "Approve 12" said to the manager in chat. Only for a conversation you handed it, never for a dangerous request or one
+   * your own rules block, and only while the agent is still waiting.
+   */
+  async chatDecide(uid, id, decision) {
+    const [a] = await this.db.query(`SELECT id, session_id, tool, detail, status FROM approvals WHERE id = $1 AND user_id = $2`, [id, uid]);
+    if (!a || a.status !== 'pending') throw err(404, `request ${id} is not waiting any more`);
+    if (!(await this.manager.isManaged(uid, a.session_id))) throw err(403, 'that is not one of the conversations the manager works on');
+    if (decision === 'allow') {
+      const [sess] = await this.db.query('SELECT cwd FROM sessions WHERE id = $1', [a.session_id]);
+      const v = await this.manager.assess(uid, { tool: a.tool, detail: a.detail, cwd: sess?.cwd || '' });
+      if (v.risk === 'danger') throw err(403, `request ${id} looks risky (${v.reason}): only you can approve it`);
+      if (v.verdict === 'deny') throw err(403, `your own rule blocks request ${id}: ${v.reason}`);
+    }
+    await this.decide(uid, id, decision, 'chat');
+  }
+
   async pending(uid) {
     const rows = await this.db.query(
       `SELECT a.id, a.session_id, a.tool, a.detail, a.at, a.risk, a.suggestion, a.reason, a.judged, s.agent, s.cwd FROM approvals a LEFT JOIN sessions s ON s.id = a.session_id
@@ -181,12 +198,12 @@ export class Approvals {
     }));
   }
 
-  async decide(uid, id, decision) {
+  async decide(uid, id, decision, decidedBy = 'you') {
     if (!['allow', 'deny'].includes(decision)) throw err(400, 'decision must be allow or deny');
     const r = await this.db.query(
       `UPDATE approvals SET status = $3, decided_at = $4 WHERE id = $1 AND user_id = $2 AND status = 'pending' AND at > $5 RETURNING id`,
       [id, uid, decision === 'allow' ? 'allowed' : 'denied', Date.now(), Date.now() - WAIT_MS]);
     if (!r.length) throw err(404, 'that request is no longer waiting: answer it in the agent window');
-    await this.manager?.settle(id, decision, 'you');
+    await this.manager?.settle(id, decision, decidedBy);
   }
 }

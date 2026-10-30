@@ -169,6 +169,28 @@ const SCHEMA = `
   );
   CREATE INDEX IF NOT EXISTS manager_log_user ON manager_log(user_id, at);
   CREATE INDEX IF NOT EXISTS manager_log_approval ON manager_log(approval_id);
+
+  -- the manager only works on the conversations you hand it: nothing else is judged, flagged, logged or answered
+  CREATE TABLE IF NOT EXISTS manager_sessions (
+    user_id     TEXT NOT NULL,
+    session_id  TEXT NOT NULL,
+    added_at    BIGINT NOT NULL,
+    PRIMARY KEY (user_id, session_id)
+  );
+  -- chat with the manager: your messages are answered by a Claude run on your Mac (no API key)
+  CREATE TABLE IF NOT EXISTS manager_chat (
+    id          BIGSERIAL PRIMARY KEY,
+    user_id     TEXT NOT NULL,
+    role        TEXT NOT NULL,                    -- user | manager
+    text        TEXT NOT NULL,
+    at          BIGINT NOT NULL,
+    status      TEXT,                             -- user messages: pending | working | done | failed
+    note        TEXT,
+    actions     TEXT,                             -- manager messages: JSON list of what was done [{type, ok, text}]
+    claimed_at  BIGINT
+  );
+  CREATE INDEX IF NOT EXISTS manager_chat_user ON manager_chat(user_id, id);
+  ALTER TABLE manager_settings ADD COLUMN IF NOT EXISTS mac_seen_at BIGINT;                           -- a Mac with the manager on last asked for chat messages
 `;
 
 const INT8 = 20;

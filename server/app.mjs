@@ -8,6 +8,7 @@ import { Tracker } from './tracker.mjs';
 import { Inbox } from './inbox.mjs';
 import { Approvals } from './approvals.mjs';
 import { Manager } from './manager.mjs';
+import { ManagerChat } from './chat.mjs';
 import { CLASSES } from './policy.mjs';
 import { Users, OWNER_ID, sha256, safeEqual } from './users.mjs';
 
@@ -118,7 +119,8 @@ export function createApp() {
       const users = new Users(db, cfg);
       await users.ensureOwner();
       const manager = new Manager(db);
-      return { tracker: new Tracker(db), users, inbox: new Inbox(db), approvals: new Approvals(db, manager), manager };
+      const tracker = new Tracker(db), approvals = new Approvals(db, manager);
+      return { tracker, users, inbox: new Inbox(db), approvals, manager, chat: new ManagerChat(db, manager, approvals, tracker) };
     })
     .catch((e) => { ready = undefined; throw e; }));
 
@@ -177,7 +179,7 @@ export function createApp() {
       }
 
       if (cfg.hosted && !cfg.ownerPassword) return send(res, 503, 'Set AGENT_TRACKER_PASSWORD to enable the dashboard.');
-      const { tracker, users, inbox, approvals, manager } = await services();
+      const { tracker, users, inbox, approvals, manager, chat } = await services();
 
       if (req.method === 'POST' && path === '/events') {
         const who = await tokenUser(req, users);
@@ -243,6 +245,18 @@ export function createApp() {
         const { id, decision, reason } = await readJson(req);
         return send(res, 200, await approvals.judge(who.id, Number(id), String(decision || ''), reason));
       }
+      // your Mac's manager chat runner (Bearer): next message to answer, and the answer
+      if (path === '/api/manager/chat/claim' && req.method === 'GET') {
+        const who = await tokenUser(req, users);
+        if (!who) return send(res, 401, { error: 'bad token' });
+        return send(res, 200, await chat.claim(who.id));
+      }
+      if (path === '/api/manager/chat/answer' && req.method === 'POST') {
+        const who = await tokenUser(req, users);
+        if (!who) return send(res, 401, { error: 'bad token' });
+        const b = await readJson(req);
+        return send(res, 200, await chat.answer(who.id, Number(b.id), b));
+      }
       if (path === '/api/approvals/finish' && req.method === 'POST') {
         const who = await tokenUser(req, users);
         if (!who) return send(res, 401, { error: 'bad token' });
@@ -295,6 +309,17 @@ export function createApp() {
           const day = Date.now() - 86400_000;
           return send(res, 200, { ...(await manager.settings(me.id)), classInfo: CLASSES, rules: await manager.rules(me.id), stats: await manager.stats(me.id, day) });
         }
+        if (req.method === 'GET' && path === '/api/manager/sessions') {
+          const managed = await manager.managedIds(me.id);
+          const list = await tracker.sessions(me.id, Date.now(), 14 * 24 * 3600 * 1000);
+          return send(res, 200, list.map((x) => ({ id: x.id, agent: x.agent, project: x.project, state: x.state, task: x.task, lastAt: x.lastAt, managed: managed.has(x.id) })));
+        }
+        if (req.method === 'POST' && path === '/api/manager/sessions') {
+          const { session, on } = await readJson(req); await manager.setManaged(me.id, String(session || ''), Boolean(on)); return send(res, 200, { ok: true });
+        }
+        if (req.method === 'GET' && path === '/api/manager/chat') return send(res, 200, await chat.list(me.id));
+        if (req.method === 'POST' && path === '/api/manager/chat') return send(res, 201, await chat.send(me.id, (await readJson(req)).text));
+        if (req.method === 'POST' && path === '/api/manager/chat/clear') { await chat.clear(me.id); return send(res, 200, { ok: true }); }
         if (req.method === 'GET' && path === '/api/manager/log') return send(res, 200, await manager.log(me.id, Number(url.searchParams.get('limit')) || 50));
         if (req.method === 'POST' && path === '/api/manager/settings') return send(res, 200, await manager.setSettings(me.id, await readJson(req)));
         if (req.method === 'POST' && path === '/api/manager/rules') return send(res, 201, await manager.addRule(me.id, await readJson(req)));

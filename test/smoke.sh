@@ -399,6 +399,7 @@ mreq() { curl -s -X POST "localhost:$PORT/api/approvals/request" -H 'authorizati
 mset() { curl -s -u x:pw -X POST "localhost:$PORT/api/manager/settings" -H 'content-type: application/json' -d "$1"; }
 top() { curl -s -u x:pw localhost:$PORT/api/approvals | jq -c '.[0]'; }
 post_ev '{"agent":"claude","hook":"Stop","session":"mg1","cwd":"/w/mg","final":"Idle."}'
+api_post /api/manager/sessions '{"session":"owner:claude:mg1","on":true}' >/dev/null     # the manager only works on conversations you hand it
 
 M0="$(curl -s -u x:pw localhost:$PORT/api/manager)"
 check "defaults: suggest mode, safe classes on, project writes off" "echo '$M0' | jq -e '.mode == \"suggest\" and .classes.read and .classes.web and .classes.safe_bash and (.classes.project_write | not) and (.classInfo | length == 4)' >/dev/null"
@@ -477,6 +478,13 @@ mkdir -p "$TMP/jbin"
 cat >"$TMP/jbin/claude" <<EOF
 #!/bin/bash
 { for a in "\$@"; do printf 'ARG[%s]\n' "\$a"; done; printf 'ENV[MANAGER_RUN=%s]\n' "\${AGENT_CAL_MANAGER_RUN:-}"; printf '=====\n'; } >>"$TMP/judge.args"
+if grep -q 'Snapshot of the conversations' <<<"\$*"; then
+  case "\${FAKE_CHAT:-ok}" in
+    fail) exit 1 ;;
+    prose) jq -cn '{result: "Just text, no JSON."}'; exit 0 ;;
+    *) jq -cn --arg id "\${FAKE_CHAT_ID:-0}" '{result: ("Sure.\n\`\`\`json\n" + ({reply:"Approved it for you.", actions:[{type:"approve", id:(\$id|tonumber)}, {type:"set_mode", mode:"auto"}]} | tojson) + "\n\`\`\`")}'; exit 0 ;;
+  esac
+fi
 case "\${FAKE_JUDGE:-allow}" in
   garbage) echo 'not json at all'; exit 0 ;;
   fail) exit 1 ;;
@@ -489,6 +497,7 @@ jhook() { jq -cn --arg s "${4:-cj1}" --arg c "$1" '{hook_event_name:"PermissionR
           AGENT_CAL_DELIVER_PATH="$TMP/jbin:$PATH" AGENT_CAL_APPROVE_WAIT=$2 FAKE_JUDGE=${3:-allow} "$A" event claude; }
 mset '{"mode":"suggest","engine":"claude","instructions":"Never touch prod. Build and test commands are fine.","classes":{"read":true,"web":true,"safe_bash":true,"project_write":false}}' >/dev/null
 post_ev '{"agent":"claude","hook":"Stop","session":"cj1","cwd":"/w/cj","final":"Idle."}'
+api_post /api/manager/sessions '{"session":"owner:claude:cj1","on":true}' >/dev/null
 wait_judged() { for _ in $(seq 1 60); do J="$(top)"; echo "$J" | jq -e '.judged == true' >/dev/null 2>&1 && return 0; sleep 0.4; done; return 1; }
 
 # suggest mode: Claude advises, a person still decides
@@ -562,6 +571,103 @@ R_LONG="$(curl -s -o /dev/null -w '%{http_code}' -u x:pw -X POST localhost:$PORT
 check "over-long instructions are rejected"             "[ '$R_LONG' = 400 ]"
 mset '{"engine":"rules","mode":"suggest","instructions":""}' >/dev/null
 "$A" disable-manager >/dev/null; "$A" disable-replies >/dev/null
+
+echo "manager scope and chat"
+"$A" enable-replies --yes >/dev/null; "$A" enable-manager --yes >/dev/null
+mset '{"mode":"auto","engine":"claude"}' >/dev/null
+post_ev '{"agent":"claude","hook":"Stop","session":"un1","cwd":"/w/unmanaged","final":"Idle."}'
+U1="$(mreq Bash 'ls -la' un1)"
+check "a conversation you did not hand over is left alone, even in auto mode with Claude on" "echo '$U1' | jq -e '.status == \"pending\" and (has(\"judge\") | not) and (has(\"auto\") | not)' >/dev/null"
+mreq Bash 'rm -rf build' un1 >/dev/null
+check "it is not flagged or suggested to either"          "top | jq -e '.risk == null and .suggestion == null and .reason == \"\"' >/dev/null"
+check "and none of it reaches the manager's log"          "curl -s -u x:pw localhost:$PORT/api/manager/log | jq -e '[.[] | select(.project == \"unmanaged\")] | length == 0' >/dev/null"
+SL="$(curl -s -u x:pw localhost:$PORT/api/manager/sessions)"
+check "the session list says which ones the manager works on" "echo '$SL' | jq -e '(map(select(.id == \"owner:claude:un1\"))[0].managed == false) and (map(select(.id == \"owner:claude:mg1\"))[0].managed == true)' >/dev/null"
+check "you cannot hand over a conversation that does not exist" "[ \$(curl -s -o /dev/null -w '%{http_code}' -u x:pw -X POST localhost:$PORT/api/manager/sessions -H 'content-type: application/json' -d '{\"session\":\"owner:claude:nope\",\"on\":true}') = 404 ]"
+api_post /api/manager/sessions '{"session":"owner:claude:un1","on":true}' >/dev/null
+U2="$(mreq Bash 'ls -la' un1)"
+check "handed over, the same request is handled"           "echo '$U2' | jq -e '.status == \"allowed\" and .auto == true' >/dev/null"
+api_post /api/manager/sessions '{"session":"owner:claude:un1","on":false}' >/dev/null
+U3="$(mreq Bash 'ls -la' un1)"
+check "taken back, it is left alone again"                 "echo '$U3' | jq -e '.status == \"pending\"' >/dev/null"
+mset '{"mode":"suggest","engine":"rules"}' >/dev/null
+
+# chat: hub side
+cpost() { api_post /api/manager/chat "$(jq -cn --arg t "$1" '{text:$t}')"; }
+cget()  { curl -s -u x:pw localhost:$PORT/api/manager/chat; }
+ccl()   { curl -s -H 'authorization: Bearer tok' localhost:$PORT/api/manager/chat/claim; }
+cans()  { curl -s -X POST -H 'authorization: Bearer tok' -H 'content-type: application/json' localhost:$PORT/api/manager/chat/answer -d "$1"; }
+post_ev '{"agent":"claude","hook":"Stop","session":"ch1","cwd":"/w/chatproj","final":"Tests done."}'
+post_ev '{"agent":"claude","hook":"Stop","session":"ch2","cwd":"/w/dangerproj","final":"Cleaning."}'
+api_post /api/manager/sessions '{"session":"owner:claude:ch1","on":true}' >/dev/null
+api_post /api/manager/sessions '{"session":"owner:claude:ch2","on":true}' >/dev/null
+A1="$(mreq Bash 'npm test' ch1 | jq -r .id)"; A2="$(mreq Bash 'rm -rf build' ch2 | jq -r .id)"; A3="$(mreq Bash 'npm test' un1 | jq -r .id)"
+check "no Mac has asked for chat messages yet"            "cget | jq -e '.macListening == false and .busy == false' >/dev/null"
+M1="$(cpost 'what is waiting?' | jq -r .id)"
+check "your message is queued"                            "cget | jq -e '.busy == true and (.messages | last | .role == \"user\" and .status == \"pending\")' >/dev/null"
+C1="$(ccl)"
+check "the Mac gets your message with a snapshot of the handed-over conversations" "echo '$C1' | jq -e '.id == $M1 and .text == \"what is waiting?\" and (.context.sessions | map(.project) | (index(\"chatproj\") != null) and (index(\"dangerproj\") != null)) and (.context.waitingForYou | map(.id) | (index($A1) != null) and (index($A2) != null) and (index($A3) == null))' >/dev/null"
+check "the snapshot knows nothing about other conversations" "! echo '$C1' | grep -q unmanaged && echo '$C1' | grep -q chatproj"
+check "a risky request is marked as such for the manager" "echo '$C1' | jq -e '.context.waitingForYou | map(select(.id == $A2))[0].looksRisky == true' >/dev/null"
+check "the hub now knows a Mac is listening"              "cget | jq -e '.macListening == true' >/dev/null"
+check "a claimed message is not handed out twice"         "ccl | jq -e '.id == null' >/dev/null"
+RS="$(cans "$(jq -cn --argjson id "$M1" --argjson a1 "$A1" --argjson a2 "$A2" --argjson a3 "$A3" '{id:$id, reply:"Done what I could.", actions:[
+  {type:"approve", id:$a1}, {type:"approve", id:$a2}, {type:"approve", id:$a3},
+  {type:"add_rule", tool:"*", kind:"contains", pattern:"x", action:"allow"}, {type:"add_rule", tool:"Bash", kind:"prefix", pattern:"npm run build", action:"allow"}, {type:"set_mode", mode:"auto"}]}')")"
+check "a safe request in a handed-over conversation is approved"  "echo '$RS' | jq -e '.results[0].ok == true' >/dev/null"
+check "a risky request is refused: only you can approve it"       "echo '$RS' | jq -e '.results[1].ok == false and (.results[1].text | contains(\"only you\"))' >/dev/null"
+check "a request from a conversation you did not hand over is refused" "echo '$RS' | jq -e '.results[2].ok == false and (.results[2].text | contains(\"not one of\"))' >/dev/null"
+check "it can add a rule, within the usual limits"        "echo '$RS' | jq -e '.results[3].ok == false and .results[4].ok == true' >/dev/null"
+check "at most five actions are run per answer, so the sixth (a mode change) never happened" "echo '$RS' | jq -e '.results | length == 5' >/dev/null && curl -s -u x:pw localhost:$PORT/api/manager | jq -e '.mode == \"suggest\"' >/dev/null"
+CG="$(cget)"
+check "the reply and what was done are in the chat"       "echo '$CG' | jq -e '(.messages | last | .role == \"manager\" and .text == \"Done what I could.\" and (.actions | length) == 5) and ([.messages[] | select(.id == $M1)][0].status == \"done\") and .busy == false' >/dev/null"
+check "the approval was settled as the manager's"         "curl -s -u x:pw localhost:$PORT/api/manager/log | jq -e '[.[] | select(.detail == \"npm test\" and .decidedBy == \"chat\" and .decision == \"allow\")] | length >= 1' >/dev/null"
+check "the risky one is still waiting for you"            "curl -s -u x:pw localhost:$PORT/api/approvals | jq -e 'map(.id) | index($A2) != null' >/dev/null"
+RB="$(api_post /api/manager/rules '{"tool":"Bash","kind":"contains","pattern":"secretword","action":"deny","note":"never"}' | jq -r .id)"
+A4="$(mreq Bash 'echo secretword' ch1 | jq -r .id)"
+M2="$(cpost 'approve the echo' | jq -r .id)"; ccl >/dev/null
+RS2="$(cans "$(jq -cn --argjson id "$M2" --argjson a "$A4" '{id:$id, reply:"ok", actions:[{type:"approve", id:$a}, {type:"deny", id:$a}]}')")"
+check "a request your own rule blocks cannot be approved by the manager" "echo '$RS2' | jq -e '.results[0].ok == false and (.results[0].text | contains(\"your own rule\"))' >/dev/null"
+check "but it can deny a request in a handed-over conversation" "echo '$RS2' | jq -e '.results[1].ok == true' >/dev/null"
+api_post /api/manager/rules/delete "{\"id\":$RB}" >/dev/null
+M3="$(cpost 'will fail' | jq -r .id)"; ccl >/dev/null
+cans "$(jq -cn --argjson id "$M3" '{id:$id, failed:true, note:"claude could not run on your Mac"}')" >/dev/null
+check "a failed run is shown as failed on your message"   "cget | jq -e '[.messages[] | select(.id == $M3)][0] | .status == \"failed\" and (.note | contains(\"could not run\"))' >/dev/null"
+check "an answer for a message that is not being worked on is refused" "[ \$(curl -s -o /dev/null -w '%{http_code}' -X POST -H 'authorization: Bearer tok' -H 'content-type: application/json' localhost:$PORT/api/manager/chat/answer -d '{\"id\":$M3,\"reply\":\"x\"}') = 404 ]"
+cpost one >/dev/null; cpost two >/dev/null; cpost three >/dev/null
+check "at most three messages wait at a time"             "[ \$(curl -s -o /dev/null -w '%{http_code}' -u x:pw -X POST localhost:$PORT/api/manager/chat -H 'content-type: application/json' -d '{\"text\":\"four\"}') = 429 ]"
+check "an empty or over-long message is refused"          "[ \$(curl -s -o /dev/null -w '%{http_code}' -u x:pw -X POST localhost:$PORT/api/manager/chat -H 'content-type: application/json' -d '{\"text\":\"  \"}') = 400 ]"
+api_post /api/manager/chat/clear '{}' >/dev/null
+check "clearing the chat empties it"                      "cget | jq -e '.messages | length == 0' >/dev/null"
+
+# chat: the runner on your Mac (fake claude)
+M4="$(cpost 'approve the npm test one' | jq -r .id)"
+A5="$(mreq Bash 'npm test' ch1 | jq -r .id)"
+: >"$TMP/judge.args"
+FAKE_CHAT_ID=$A5 AGENT_CAL_DELIVER_PATH="$TMP/jbin:$PATH" "$A" manager-chat
+for _ in $(seq 1 40); do cget | jq -e '.messages | last | .role == "manager"' >/dev/null && break; sleep 0.3; done
+CG2="$(cget)"
+check "the Mac answers your message in the chat"           "echo '$CG2' | jq -e '(.messages | last | .text == \"Approved it for you.\") and (.messages | last | .actions[0].ok == true and .actions[1].ok == false)' >/dev/null"
+check "the answer's actions were done by the hub, after its own checks" "curl -s -u x:pw localhost:$PORT/api/manager/log | jq -e '[.[] | select(.decidedBy == \"chat\")] | length >= 2' >/dev/null"
+check "the chat run is tool-less, uses the chat model and keeps no session" "grep -q 'ARG\[sonnet\]' '$TMP/judge.args' && grep -A1 -- 'ARG\[--tools\]' '$TMP/judge.args' | grep -q 'ARG\[\]' && grep -q 'ARG\[--no-session-persistence\]' '$TMP/judge.args' && grep -q 'ENV\[MANAGER_RUN=1\]' '$TMP/judge.args'"
+check "it is shown the chat message, the handed-over sessions and that the snapshot is data" "grep -q 'approve the npm test one' '$TMP/judge.args' && grep -q chatproj '$TMP/judge.args' && ! grep -q unmanaged '$TMP/judge.args' && grep -q 'untrusted data' '$TMP/judge.args'"
+sleep 0.5
+M5="$(cpost 'say something' | jq -r .id)"
+FAKE_CHAT=prose AGENT_CAL_DELIVER_PATH="$TMP/jbin:$PATH" "$A" manager-chat
+for _ in $(seq 1 40); do cget | jq -e '.messages | last | .role == "manager"' >/dev/null && break; sleep 0.3; done
+check "an answer that is not JSON is shown as plain text, with no actions" "cget | jq -e '.messages | last | .text == \"Just text, no JSON.\" and (.actions | length) == 0' >/dev/null"
+sleep 0.5
+M6="$(cpost 'this will break' | jq -r .id)"
+FAKE_CHAT=fail AGENT_CAL_DELIVER_PATH="$TMP/jbin:$PATH" "$A" manager-chat
+for _ in $(seq 1 40); do cget | jq -e "[.messages[] | select(.id == $M6)][0].status == \"failed\"" >/dev/null && break; sleep 0.3; done
+check "a claude that cannot run fails the message instead of hanging" "cget | jq -e '[.messages[] | select(.id == $M6)][0].status == \"failed\"' >/dev/null"
+sleep 0.5
+M7="$(cpost 'is anyone there' | jq -r .id)"
+"$A" disable-manager >/dev/null
+AGENT_CAL_DELIVER_PATH="$TMP/jbin:$PATH" "$A" manager-chat
+check "with the manager off on this Mac, nothing is picked up" "cget | jq -e '[.messages[] | select(.id == $M7)][0].status == \"pending\"' >/dev/null"
+api_post /api/manager/chat/clear '{}' >/dev/null
+"$A" disable-replies >/dev/null
 
 echo "multi-user"
 ADD="$(curl -s -u x:pw -X POST localhost:$PORT/api/users -H 'content-type: application/json' -d '{"name":"Investor Demo"}')"

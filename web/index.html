@@ -283,6 +283,26 @@
   .chip.dim { color: var(--muted); }
   .rule-form { display: grid; grid-template-columns: 120px 120px minmax(0, 1fr) 150px minmax(0, 1fr) auto; gap: 8px; margin-top: 10px; align-items: center; }
   .rule-form input, .rule-form select { padding: 8px 10px; border: 1px solid var(--line); border-radius: 9px; background: var(--bg); color: var(--ink); font: inherit; min-width: 0; }
+
+  .scope-list { display: grid; gap: 6px; }
+  .scope-row { display: flex; gap: 10px; align-items: center; padding: 8px 12px; border: 1px solid var(--line); border-radius: 11px; background: var(--panel); cursor: pointer; font-size: 13px; min-width: 0; }
+  .scope-row:hover { background: var(--soft); }
+  .scope-row.on { border-color: color-mix(in srgb, var(--accent) 55%, var(--line)); background: color-mix(in srgb, var(--accent) 7%, var(--panel)); }
+  .scope-row input { accent-color: var(--accent); width: 16px; height: 16px; flex: none; }
+  .scope-row .t { min-width: 0; flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .scope-none { padding: 10px 12px; border-radius: 10px; font-size: 13px; background: color-mix(in srgb, var(--warn) 12%, var(--panel)); border: 1px solid color-mix(in srgb, var(--warn) 45%, var(--line)); margin-bottom: 10px; }
+  .mchat { border: 1px solid var(--line); border-radius: 14px; background: var(--soft); display: grid; grid-template-rows: minmax(120px, 340px) auto; overflow: hidden; }
+  .mchat-log { overflow-y: auto; padding: 14px; display: grid; gap: 10px; align-content: start; }
+  .mmsg { max-width: min(640px, 88%); padding: 9px 13px; border-radius: 14px; font-size: 13.5px; line-height: 1.45; white-space: pre-wrap; word-break: break-word; }
+  .mmsg.user { justify-self: end; background: linear-gradient(135deg, var(--accent), var(--accent-2)); color: #fff; border-bottom-right-radius: 5px; }
+  .mmsg.manager { justify-self: start; background: var(--panel); border: 1px solid var(--line); border-bottom-left-radius: 5px; }
+  .mmsg .acts { display: flex; gap: 6px; flex-wrap: wrap; margin-top: 8px; }
+  .mmsg .st { display: block; font-size: 11.5px; margin-top: 4px; opacity: .85; }
+  .mchat-form { display: flex; gap: 8px; padding: 10px; border-top: 1px solid var(--line); background: var(--panel); }
+  .mchat-form textarea { flex: 1; resize: none; padding: 9px 11px; border: 1px solid var(--line); border-radius: 10px; background: var(--bg); color: var(--ink); font: inherit; min-width: 0; }
+  .mchat-ideas { display: flex; gap: 6px; flex-wrap: wrap; margin-top: 8px; }
+  .mchat-ideas button { border: 1px solid var(--line); background: var(--panel); color: var(--ink); border-radius: 999px; padding: 4px 11px; font: inherit; font-size: 12.5px; cursor: pointer; }
+  .mchat-ideas button:hover { background: var(--soft); }
   .ap-sugg { margin-top: 10px; padding: 8px 11px; border-radius: 9px; font-size: 12.5px; display: flex; gap: 8px; align-items: baseline; flex-wrap: wrap; }
   .ap-sugg.ok { background: color-mix(in srgb, var(--ok) 12%, var(--panel)); border: 1px solid color-mix(in srgb, var(--ok) 40%, var(--line)); }
   .ap-sugg.danger { background: color-mix(in srgb, var(--alert) 12%, var(--panel)); border: 1px solid color-mix(in srgb, var(--alert) 50%, var(--line)); }
@@ -396,6 +416,22 @@
   </section>
 
   <section class="card" id="mgrCard" hidden>
+    <div class="mgr" style="padding-bottom:0">
+      <div id="mgrScope"></div>
+      <div id="mgrChat">
+        <h2>Talk to the manager</h2>
+        <p class="lead" id="mchatLead">Ask what is waiting, have it approve or deny a request, or tell it a rule. It only knows about the conversations switched on above, and it runs on your own Claude (no API key).</p>
+        <div class="mchat">
+          <div class="mchat-log" id="mchatLog" aria-live="polite"></div>
+          <form class="mchat-form" id="mchatForm">
+            <textarea id="mchatText" rows="2" maxlength="1500" placeholder="e.g. What is waiting for me? / Approve the safe ones / Always allow npm run build in this project"></textarea>
+            <button class="btn primary" id="mchatSend">Send</button>
+          </form>
+        </div>
+        <div class="mchat-ideas" id="mchatIdeas"></div>
+        <div class="sub" id="mchatNote" style="margin-top:8px"></div>
+      </div>
+    </div>
     <div class="mgr" id="mgrBody"><div class="empty">Loading…</div></div>
   </section>
 
@@ -1080,15 +1116,19 @@ $('ibText').addEventListener('keydown', (e) => {
 $('ibText').addEventListener('input', () => { const t = $('ibText'); t.style.height = 'auto'; t.style.height = Math.min(160, t.scrollHeight) + 'px'; });
 
 /* ───────── manager ───────── */
-let mgr = null, mgrLog = [], mgrBusy = false;
+let mgr = null, mgrLog = [], mgrBusy = false, mgrSessions = [];
 const MODE_INFO = {
   off: ['Off', 'No judging. Every request waits for you, as before.'],
   suggest: ['Suggest', 'The rules look at each request and tell you what they would do. You still press Approve.'],
   auto: ['Auto (safe only)', 'Clearly safe requests are approved without you. Anything risky or unknown still waits for you.'],
 };
-async function loadManager() {
-  if (mgrBusy) return; mgrBusy = true;
-  try { [mgr, mgrLog] = await Promise.all([api('/api/manager'), api('/api/manager/log?limit=60')]); renderManager(); }
+async function loadManager(force = false) {
+  if (mgrBusy) return;
+  // the 5 s refresh must not wipe what you are typing into a field of this tab
+  const f = document.activeElement;
+  if (!force && f && $('mgrBody').contains(f) && ['INPUT', 'TEXTAREA', 'SELECT'].includes(f.tagName)) return;
+  mgrBusy = true;
+  try { [mgr, mgrLog, mgrSessions] = await Promise.all([api('/api/manager'), api('/api/manager/log?limit=60'), api('/api/manager/sessions')]); renderScope(); renderManager(); loadChat(); }
   catch (e) { if (e.message !== 'login') $('mgrBody').innerHTML = `<div class="empty">${esc(e.message)}</div>`; }
   finally { mgrBusy = false; }
 }
@@ -1096,11 +1136,78 @@ function outcome(l) {
   const ok = (t) => `<span class="chip ok">${t}</span>`, no = (t) => `<span class="chip no">${t}</span>`, dim = (t) => `<span class="chip dim">${t}</span>`;
   if (l.decidedBy === 'auto') return l.decision === 'allow' ? ok('Auto-approved') : no('Blocked by your rule');
   if (l.decidedBy === 'claude') return ok('Approved by Claude');
+  if (l.decidedBy === 'chat') return l.decision === 'allow' ? ok('Approved in manager chat') : no('Denied in manager chat');
   if (l.decidedBy === 'you') return `${l.decision === 'allow' ? ok('You approved') : no('You denied')}${l.suggestion ? (l.suggestion === l.decision ? ' <span class="sub">· as suggested</span>' : ' <span class="sub">· you overrode the suggestion</span>') : ''}`;
   if (l.decidedBy === 'ahead rule') return ok('Approved ahead');
   if (l.decidedBy === 'expired') return dim('Not answered');
   return `<span class="chip wait">Waiting for you</span>`;
 }
+
+/* the manager only works on the conversations you hand it */
+function renderScope() {
+  const n = mgrSessions.filter((x) => x.managed).length;
+  const rows = mgrSessions.slice().sort((a, b) => Number(b.managed) - Number(a.managed) || b.lastAt - a.lastAt).slice(0, 40);
+  $('mgrScope').innerHTML = `
+    <h2>Which conversations should the manager work on?</h2>
+    <p class="lead">Only the ones you switch on. Everything else works exactly as before: no judging, no suggestions, no auto-approval, and the manager's chat doesn't know it exists. New conversations start switched off.</p>
+    ${n ? '' : '<div class="scope-none"><b>The manager is working on nothing right now.</b> Switch on a conversation below to start.</div>'}
+    ${rows.length ? `<div class="scope-list">${rows.map((x) => `
+      <label class="scope-row ${x.managed ? 'on' : ''}"><input type="checkbox" data-scope="${esc(x.id)}" ${x.managed ? 'checked' : ''}>
+        <b>${esc(LABEL[x.agent] || x.agent)} · ${esc(x.project)}</b>
+        <span class="chip ${x.state === 'running' ? 'ok' : x.state === 'waiting' ? 'wait' : 'dim'}">${esc(x.state)}</span>
+        <span class="t sub">${esc(x.task || '')}</span><span class="sub" style="white-space:nowrap">${fmtTime(x.lastAt)}</span></label>`).join('')}</div>`
+      : '<div class="sub">No conversations seen in the last two weeks yet.</div>'}`;
+}
+$('mgrScope').addEventListener('change', async (e) => {
+  const c = e.target.closest('[data-scope]'); if (!c) return;
+  try { await api('/api/manager/sessions', { method: 'POST', body: { session: c.dataset.scope, on: c.checked } }); toast(c.checked ? 'The manager will handle this one' : 'The manager leaves this one alone'); }
+  catch (err) { if (err.message !== 'login') toast(err.message); }
+  await loadManager(true);
+});
+
+/* chat with the manager (a Claude run on your Mac answers) */
+let mchat = null, mchatTimer = null, mchatLastMgr = 0, mchatBusySince = 0;
+const IDEAS = ['What is waiting for me?', 'Approve the safe ones', 'What did you decide today?', 'Which of my sessions are running?'];
+async function loadChat() {
+  clearTimeout(mchatTimer);
+  try { mchat = await api('/api/manager/chat'); } catch (e) { return; }
+  renderChat();
+  const lastMgr = Math.max(0, ...mchat.messages.filter((m) => m.role === 'manager').map((m) => m.id));
+  if (lastMgr > mchatLastMgr) {
+    const fresh = mchatLastMgr !== 0 && mchat.messages.some((m) => m.id === lastMgr && m.actions.some((a) => a.ok));
+    mchatLastMgr = lastMgr;
+    if (fresh) { loadApprovals(); loadManager(true); }      // it approved or changed a rule: show that
+  }
+  if (mchat.busy && view === 'manager') mchatTimer = setTimeout(loadChat, 1500);
+}
+function renderChat() {
+  const log = $('mchatLog'), stick = log.scrollHeight - log.scrollTop - log.clientHeight < 70;
+  const msgs = mchat.messages;
+  if (mchat.busy) mchatBusySince ||= Date.now(); else mchatBusySince = 0;
+  log.innerHTML = (msgs.length ? msgs.map((m) => m.role === 'user' ? `
+      <div class="mmsg user">${esc(m.text)}${m.status === 'failed' ? `<span class="st">Didn't go through: ${esc(m.note || 'it failed')}</span>` : ''}</div>`
+    : `<div class="mmsg manager">${esc(m.text)}${m.actions.length ? `<div class="acts">${m.actions.map((a) => `<span class="chip ${a.ok ? 'ok' : 'no'}">${a.ok ? '✓' : '✗'} ${esc(a.text)}</span>`).join('')}</div>` : ''}</div>`).join('')
+    : '<div class="sub" style="padding:6px">Nothing yet. Ask something below.</div>')
+    + (mchat.busy ? '<div class="mmsg manager sub">Thinking…</div>' : '');
+  if (stick) log.scrollTop = log.scrollHeight;
+  $('mchatIdeas').innerHTML = msgs.length ? '' : IDEAS.map((t) => `<button type="button" data-idea="${esc(t)}">${esc(t)}</button>`).join('');
+  const waitedLong = mchat.busy && mchatBusySince && Date.now() - mchatBusySince > 20000;
+  $('mchatNote').innerHTML = !mchat.managed ? 'Switch on at least one conversation above: the manager only knows about those.'
+    : waitedLong && !mchat.macListening ? '⚠ No Mac is listening. On your Mac run <code>~/.agent-tracker/agent-cal.sh enable-manager</code> (and check that <code>claude</code> is installed there).'
+    : !mchat.macListening ? 'Needs your Mac: run <code>~/.agent-tracker/agent-cal.sh enable-manager</code> once.' : 'Answers take about 10 to 30 seconds.';
+  $('mchatSend').disabled = false;
+}
+async function sendChat(text) {
+  const t = (text ?? $('mchatText').value).trim(); if (!t) return;
+  $('mchatSend').disabled = true;
+  try { await api('/api/manager/chat', { method: 'POST', body: { text: t } }); $('mchatText').value = ''; }
+  catch (err) { if (err.message !== 'login') toast(err.message); $('mchatSend').disabled = false; return; }
+  mchatBusySince = Date.now();
+  await loadChat(); $('mchatLog').scrollTop = $('mchatLog').scrollHeight;
+}
+$('mchatForm').addEventListener('submit', (e) => { e.preventDefault(); sendChat(); });
+$('mchatText').addEventListener('keydown', (e) => { if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) { e.preventDefault(); sendChat(); } });
+$('mchatIdeas').addEventListener('click', (e) => { const b = e.target.closest('[data-idea]'); if (b) sendChat(b.dataset.idea); });
 function renderManager() {
   const m = mgr, st = m.stats, pct = st.total ? Math.round((st.auto + st.claude) / st.total * 100) : 0;
   const agree = st.suggested ? `${st.agreed} of ${st.suggested}` : '—';
@@ -1182,13 +1289,13 @@ $('mgrBody').addEventListener('click', async (e) => {
     else if (stop) { await api('/api/manager/stop', { method: 'POST', body: { id: Number(stop.dataset.stop) } }); toast('Won\'t auto-approve that kind any more'); }
     else return;
   } catch (err) { if (err.message !== 'login') toast(err.message); }
-  await loadManager();
+  await loadManager(true);
 });
 $('mgrBody').addEventListener('change', async (e) => {
   const c = e.target.closest('[data-class]'); if (!c) return;
   try { await api('/api/manager/settings', { method: 'POST', body: { classes: { [c.dataset.class]: c.checked } } }); toast('Saved'); }
   catch (err) { if (err.message !== 'login') toast(err.message); }
-  await loadManager();
+  await loadManager(true);
 });
 $('mgrBody').addEventListener('submit', async (e) => {
   if (e.target.id !== 'ruleForm') return;
@@ -1196,7 +1303,7 @@ $('mgrBody').addEventListener('submit', async (e) => {
   const f = Object.fromEntries(new FormData(e.target));
   try { await api('/api/manager/rules', { method: 'POST', body: f }); toast('Rule added'); }
   catch (err) { if (err.message !== 'login') toast(err.message); return; }
-  await loadManager();
+  await loadManager(true);
 });
 
 /* ───────── calendar view ───────── */

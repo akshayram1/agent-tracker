@@ -66,10 +66,38 @@ export class Manager {
     if (!r.length) throw err(404, 'no such rule');
   }
 
-  /** Judge a request. mode 'off' skips judging so nothing about the request changes. */
+  /** Which conversations the manager works on. Empty means none: it never touches a session you did not hand it. */
+  async managedIds(uid) {
+    return new Set((await this.db.query('SELECT session_id FROM manager_sessions WHERE user_id = $1', [uid])).map((r) => r.session_id));
+  }
+
+  async isManaged(uid, sessionId) {
+    if (!sessionId) return false;
+    return (await this.db.query('SELECT 1 FROM manager_sessions WHERE user_id = $1 AND session_id = $2', [uid, sessionId])).length > 0;
+  }
+
+  async setManaged(uid, sessionId, on) {
+    if (on) {
+      const [s] = await this.db.query('SELECT id FROM sessions WHERE id = $1 AND user_id = $2', [sessionId, uid]);
+      if (!s) throw err(404, 'no such conversation');
+      await this.db.query(
+        'INSERT INTO manager_sessions (user_id, session_id, added_at) VALUES ($1, $2, $3) ON CONFLICT DO NOTHING', [uid, sessionId, Date.now()]);
+    } else {
+      await this.db.query('DELETE FROM manager_sessions WHERE user_id = $1 AND session_id = $2', [uid, sessionId]);
+    }
+  }
+
+  /** The rules' view of a request whatever the mode (used when you tell the manager in chat to approve something). */
+  async assess(uid, req) {
+    const { classes } = await this.settings(uid);
+    return classify(req, classes, await this.rules(uid));
+  }
+
+  /** Judge a request. mode 'off' skips judging so nothing about the request changes; so does a session that is not yours to hand over. */
   async triage(uid, req) {
     const { mode, classes, engine, instructions } = await this.settings(uid);
     if (mode === 'off') return { mode, off: true };
+    if (!(await this.isManaged(uid, req.sessionId))) return { mode, off: true, unmanaged: true };
     const verdict = classify(req, classes, await this.rules(uid));
     return { mode, engine, instructions, off: false, ...verdict };
   }
@@ -109,10 +137,10 @@ export class Manager {
 
   async log(uid, limit = 50) {
     return (await this.db.query(
-      `SELECT l.id, l.at, l.agent, l.project, l.tool, l.detail, l.risk, l.suggestion, l.decision, l.decided_by, l.mode, l.reason, l.rule, a.status AS astatus
+      `SELECT l.id, l.at, l.session_id, l.agent, l.project, l.tool, l.detail, l.risk, l.suggestion, l.decision, l.decided_by, l.mode, l.reason, l.rule, a.status AS astatus
          FROM manager_log l LEFT JOIN approvals a ON a.id = l.approval_id
         WHERE l.user_id = $1 ORDER BY l.id DESC LIMIT $2`, [uid, Math.min(Math.max(limit, 1), 200)]))
-      .map((r) => ({ id: Number(r.id), at: r.at, agent: r.agent, project: r.project, tool: r.tool, detail: r.detail, risk: r.risk,
+      .map((r) => ({ id: Number(r.id), at: r.at, session: r.session_id, agent: r.agent, project: r.project, tool: r.tool, detail: r.detail, risk: r.risk,
         suggestion: r.suggestion, decision: r.decision, mode: r.mode, reason: r.reason, rule: r.rule,
         // nobody settled it and it is no longer waiting: it timed out or the turn moved on
         decidedBy: r.decided_by || (r.astatus === 'pending' ? null : 'expired') }));
@@ -123,7 +151,7 @@ export class Manager {
     const [r] = await this.db.query(
       `SELECT COUNT(*)::int AS total,
               COUNT(*) FILTER (WHERE decided_by = 'auto')::int AS auto,
-              COUNT(*) FILTER (WHERE decided_by = 'claude')::int AS claude,
+              COUNT(*) FILTER (WHERE decided_by IN ('claude', 'chat'))::int AS claude,
               COUNT(*) FILTER (WHERE decided_by = 'you')::int AS you,
               COUNT(*) FILTER (WHERE decided_by = 'you' AND suggestion IS NOT NULL)::int AS suggested,
               COUNT(*) FILTER (WHERE decided_by = 'you' AND suggestion IS NOT NULL AND suggestion = decision)::int AS agreed,
@@ -146,5 +174,7 @@ export class Manager {
     await q('DELETE FROM manager_log WHERE user_id = $1', [uid]);
     await q('DELETE FROM manager_rules WHERE user_id = $1', [uid]);
     await q('DELETE FROM manager_settings WHERE user_id = $1', [uid]);
+    await q('DELETE FROM manager_sessions WHERE user_id = $1', [uid]);
+    await q('DELETE FROM manager_chat WHERE user_id = $1', [uid]);
   }
 }
