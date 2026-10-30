@@ -82,7 +82,7 @@ bin/agent-cal.sh setup             # install (backs up each config first)
 npm install
 npm start          # http://127.0.0.1:4577, data in ./data/pglite, no login
 npm run demo       # seed a sample day
-npm test           # 128 end-to-end checks (server, hooks, usage, auth, multi-user, installer)
+npm test           # 131 end-to-end checks (server, hooks, usage, auth, multi-user, installer)
 ```
 
 If `DATABASE_URL` is exported in your shell, `npm start` uses that database. Run `unset DATABASE_URL` first to stay local. The test suite unsets it for you.
@@ -121,13 +121,14 @@ What to know:
 
 ## Approve from the dashboard
 
-Click the **Needs approval** tile to open a popup listing every agent that is blocked on a permission prompt: which agent and project, the tool, and the full command (secrets redacted). For Claude Code, **Approve** and **Deny** answer the agent:
+When an agent is blocked on a permission prompt, a red **banner** appears at the top of the dashboard (with a **Review** button), the tab title gets `⚠ Approve?`, and, if you turned on **Browser alerts** in the avatar menu, you get a browser notification. The **Needs approval** tile opens the same popup: which agent and project, the tool, and the full command (secrets redacted). For Claude Code, **Approve** and **Deny** answer the agent:
 
-- Claude's `PermissionRequest` hook files the request on the hub and waits (25 s by default) for your button. It answers with Claude's documented decision JSON, so the command runs or is refused.
-- If you don't answer in time, the hook prints nothing and Claude Code asks you in its own window exactly as before. Claude's deny rules still win: an Approve here never overrides them.
-- Needs replies on (same switch as the inbox). Turn just this off with `AGENT_CAL_APPROVE=off`; change the wait with `AGENT_CAL_APPROVE_WAIT=<seconds>` (max 80). The agent's own prompt may only appear after the hook has waited, so keep the wait short if you mostly answer at the keyboard.
+- Claude's `PermissionRequest` hook files the request on the hub and waits for your button (**120 s** by default, 300 s at most). It answers with Claude's documented decision JSON, so the command runs or is refused.
+- The agent's **own dialog stays on screen the whole time** (checked on a real session), so you can answer at the keyboard instead; the hub's copy of the request is cleared when the agent's turn ends. If nobody answers in time, the hook prints nothing and Claude Code carries on exactly as before. Claude's deny rules still win: an Approve here never overrides them.
+- Questions the agent asks you (`AskUserQuestion`) are not approvals and are not offered.
+- Needs replies on (same switch as the inbox). Turn just this off with `AGENT_CAL_APPROVE=off`; change the wait with `AGENT_CAL_APPROVE_WAIT=<seconds>`.
 - Codex, Cursor and Grok approvals are listed but read-only: answer them in the agent's window.
-- Only **interactive** Claude Code sessions ask for permission through this hook. A headless run (`claude -p`, which is what "Send in background" uses) never fires `PermissionRequest`: a tool that needs permission is simply refused there, and nothing reaches the popup.
+- Only **interactive** Claude Code sessions in the default permission mode ask for permission through this hook. A headless run (`claude -p`, which "Send in background" uses) never fires `PermissionRequest`, and in **auto mode** a classifier decides instead, so neither reaches the popup.
 - Settings in `~/.agent-tracker/config` can be overridden for one run with an environment variable, e.g. `AGENT_CAL_LIVE=off`.
 
 ## How it works

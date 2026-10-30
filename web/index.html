@@ -246,6 +246,15 @@
   .btn.no { color: var(--alert); border-color: color-mix(in srgb, var(--alert) 45%, var(--line)); }
   .ap-empty { padding: 26px 8px; text-align: center; color: var(--muted); }
 
+
+  /* approval banner */
+  .banner { display: flex; align-items: center; gap: 12px; margin: 10px 22px 0; padding: 11px 14px; border-radius: 12px; flex-wrap: wrap;
+    background: color-mix(in srgb, var(--alert) 12%, var(--panel)); border: 1px solid color-mix(in srgb, var(--alert) 55%, var(--line)); }
+  .banner .pulse { width: 10px; height: 10px; border-radius: 50%; background: var(--alert); animation: ring 1.6s ease-out infinite; flex: none; }
+  .banner b { font-weight: 700; } .banner .sub { color: var(--muted); }
+  .banner .grow { flex: 1; min-width: 180px; }
+  @media (max-width: 860px) { .banner { margin: 10px 16px 0; } }
+
   /* details popover */
   #detail { position: fixed; right: 22px; bottom: 22px; width: min(380px, calc(100vw - 32px)); padding: 16px 18px; z-index: 20; }
   #detail h3 { margin: 0 28px 10px 0; font-size: 14px; }
@@ -314,11 +323,14 @@
       <div class="who"><b id="meName">—</b><span id="meRole"></span></div>
       <button role="menuitem" id="mConnect">Connect a Mac</button>
       <button role="menuitem" id="mUsage">Usage &amp; cost</button>
+      <button role="menuitem" id="mAlerts">Browser alerts</button>
       <button role="menuitem" id="mUsers" hidden>Manage users</button>
       <a role="menuitem" href="/logout">Sign out</a>
     </div>
   </div>
 </header>
+
+<div class="banner" id="apBanner" role="alert" hidden></div>
 
 <section class="stats" id="stats" aria-label="Summary"></section>
 
@@ -379,7 +391,7 @@
 <dialog id="dlgApprove" aria-labelledby="apT">
   <div class="dlg-h"><h3 id="apT">Needs your approval</h3><button class="x" style="position:static" data-close aria-label="Close">×</button></div>
   <div class="dlg-b"><div id="apBody"></div>
-    <div class="note">Approve and Deny reach the agent only while it is waiting on the dashboard (about 25 seconds after it asks, and only with replies on). After that, answer in the agent's own window.</div></div>
+    <div class="note">Approve and Deny reach the agent while it is waiting on the dashboard (up to about 2 minutes after it asks, only with replies on, and not for questions the agent asks you). The agent's own dialog stays on screen meanwhile, so you can answer there instead. After that window, answer in the agent itself.</div></div>
 </dialog>
 
 <dialog id="dlgUsage" aria-labelledby="dgT">
@@ -721,7 +733,7 @@ $('tl').addEventListener('click', (ev) => {
 
 /* ───────── account menu, connect, users ───────── */
 const menu = $('menu');
-$('avatar').onclick = (e) => { e.stopPropagation(); menu.hidden = !menu.hidden; $('avatar').setAttribute('aria-expanded', !menu.hidden); };
+$('avatar').onclick = (e) => { e.stopPropagation(); $('mAlerts').textContent = alertsLabel(); menu.hidden = !menu.hidden; $('avatar').setAttribute('aria-expanded', !menu.hidden); };
 document.addEventListener('click', (e) => { if (!e.target.closest('.me')) menu.hidden = true; });
 document.addEventListener('keydown', (e) => { if (e.key === 'Escape') { $('detail').hidden = true; menu.hidden = true; } });
 document.querySelectorAll('dialog [data-close]').forEach((b) => { b.onclick = () => b.closest('dialog').close(); });
@@ -745,6 +757,10 @@ async function genToken() {
 $('connectBtn').onclick = openConnect;
 $('mConnect').onclick = openConnect;
 $('mUsage').onclick = () => openUsage(usageDays);
+$('mAlerts').onclick = async () => {
+  if ('Notification' in window && Notification.permission === 'default') { await Notification.requestPermission(); }
+  $('mAlerts').textContent = alertsLabel(); toast(alertsLabel());
+};
 
 const inviteText = (name, url, pw) =>
 `Hi ${name}, here is your Agent Tracker access:
@@ -811,7 +827,39 @@ const fmtMsg = (t) => String(t).split(/```/).map((p, i) =>
 function updateBadge() {
   const n = inbox.unread;
   $('inboxBadge').hidden = !n; $('inboxBadge').textContent = n > 99 ? '99+' : n;
-  document.title = n ? `(${n}) Agent Tracker` : 'Agent Tracker';
+  updateTitle();
+}
+function updateTitle() {
+  const n = inbox.unread, a = pendingApprovals.length;
+  document.title = `${a ? '⚠ Approve? ' : ''}${n ? `(${n}) ` : ''}Agent Tracker`;
+}
+
+/* approvals the agents are waiting on right now: banner, title and an optional browser notification */
+let pendingApprovals = [], seenApprovals = new Set(), firstApprovalLoad = true;
+function renderBanner() {
+  const b = $('apBanner'), a = pendingApprovals;
+  b.hidden = !a.length;
+  if (a.length) {
+    const x = a[0];
+    b.innerHTML = `<span class="pulse"></span><div class="grow"><b>${esc(LABEL[x.agent] || x.agent)} · ${esc(x.project)}</b> is waiting for your approval: <b>${esc(x.tool || 'a tool')}</b>
+      <div class="sub">${esc((x.detail || '').split('\n')[0].slice(0, 110))}${a.length > 1 ? ` · +${a.length - 1} more` : ''}</div></div>
+      <button class="btn primary" id="apReview">Review</button>`;
+    $('apReview').onclick = openApprovals;
+  }
+  updateTitle();
+  // tell you once per new request, even when this tab is in the background
+  for (const x of a) {
+    if (seenApprovals.has(x.id)) continue;
+    seenApprovals.add(x.id);
+    if (!firstApprovalLoad && 'Notification' in window && Notification.permission === 'granted') {
+      try { new Notification(`${LABEL[x.agent] || x.agent} · ${x.project} needs approval`, { body: `${x.tool}: ${(x.detail || '').slice(0, 120)}`, tag: `ap${x.id}` }); } catch {}
+    }
+  }
+  firstApprovalLoad = false;
+}
+function alertsLabel() {
+  if (!('Notification' in window)) return 'Browser alerts (not supported here)';
+  return Notification.permission === 'granted' ? 'Browser alerts: on' : Notification.permission === 'denied' ? 'Browser alerts: blocked in browser settings' : 'Turn on browser alerts';
 }
 
 function renderInboxList() {
@@ -991,13 +1039,14 @@ async function tick() {
     const t0 = new Date(); t0.setHours(0, 0, 0, 0);
     const { start, end } = win();
     const iso = (ms) => encodeURIComponent(new Date(ms).toISOString());
-    const [s, td, ev, ut] = await Promise.all([
+    const [s, td, ev, ut, ap] = await Promise.all([
       api('/api/sessions'),
       api(`/api/calendar?start=${iso(+t0)}&end=${iso(Date.now() + H)}`),
       view === 'timeline' ? api(`/api/calendar?start=${iso(start)}&end=${iso(end)}`) : Promise.resolve(events),
       api(`/api/usage?start=${iso(+t0)}`),
+      api('/api/approvals'),
     ]);
-    sessions = s; today = td; events = ev; usageToday = ut;
+    sessions = s; today = td; events = ev; usageToday = ut; pendingApprovals = ap; renderBanner();
     if (sessions.length || events.length || today.length) everHadData = true;
     renderStats();
     if (view === 'timeline') renderTimeline(); else if (view === 'calendar') { renderSessions(); cal && cal.refetchEvents(); }

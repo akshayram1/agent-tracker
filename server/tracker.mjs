@@ -71,6 +71,10 @@ export class Tracker {
         turn = null;
       };
 
+      // the agent can't still be waiting on a permission prompt once its turn ended or you typed a new prompt
+      if (['done', 'end', 'prompt'].includes(ev.event)) {
+        await q(`UPDATE approvals SET status = 'expired' WHERE session_id = $1 AND status = 'pending' AND at < $2`, [id, ts - 1500]);
+      }
       const usage = cleanUsage(p.usage);
       if (usage) await this.applyUsage(q, s, usage, turn?.id);
 

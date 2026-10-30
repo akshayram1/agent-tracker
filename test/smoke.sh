@@ -25,7 +25,7 @@ A="$AGENT_CAL_HOME/agent-cal.sh"
 echo "setup"
 check "claude hook installed"        "grep -q agent-cal.sh '$TMP/claude.json'"
 check "Claude's Stop hook gets a 90s timeout (it may wait for a reply)" "jq -e '[.hooks.Stop[].hooks[] | select(.command | contains(\"agent-cal.sh\")) | .timeout] | any(. == 90)' '$TMP/claude.json' >/dev/null"
-check "PermissionRequest gets a 90s timeout too (it may wait for an approval)" "jq -e '[.hooks.PermissionRequest[].hooks[] | select(.command | contains(\"agent-cal.sh\")) | .timeout] | any(. == 90)' '$TMP/claude.json' >/dev/null"
+check "PermissionRequest gets a 330s timeout (it may wait up to 300s for an approval)" "jq -e '[.hooks.PermissionRequest[].hooks[] | select(.command | contains(\"agent-cal.sh\")) | .timeout] | any(. == 330)' '$TMP/claude.json' >/dev/null"
 check "grok hooks file created under GROK_HOME" "jq -e '.hooks.PreToolUse[0].hooks[0].command | endswith(\"event grok\")' '$TMP/grok/hooks/agent-tracker.json' >/dev/null"
 check "codex is tracked by log sync, not hooks" "[ ! -s '$TMP/codex.json' ] || ! grep -q agent-cal.sh '$TMP/codex.json'"
 check "existing hook kept"           "jq -e '.hooks.Stop[0].hooks[0].command == \"keep-me\"' '$TMP/claude.json' >/dev/null"
@@ -324,6 +324,14 @@ check "if nobody answers the hook prints nothing, so Claude's own prompt takes o
 check "an unanswered request expires and cannot be answered later" "[ \"\$(curl -s -u x:pw localhost:$PORT/api/approvals | jq length)\" = 0 ]"
 t0=$(date +%s); out="$(perm ap4 "ls" | AGENT_CAL_APPROVE=off AGENT_CAL_APPROVE_WAIT=20 "$A" event claude)"; dt=$(( $(date +%s) - t0 ))
 check "AGENT_CAL_APPROVE=off never waits"         "[ -z \"\$out\" ] && [ $dt -le 4 ]"
+# a question the agent asks you is not an approval: no request is filed and the hook does not wait
+t0=$(date +%s); out="$(jq -cn '{hook_event_name:"PermissionRequest",session_id:"ap6",cwd:"/w/ap",tool_name:"AskUserQuestion",tool_input:{questions:[{question:"Which?"}]}}' | AGENT_CAL_APPROVE_WAIT=20 "$A" event claude)"; dt=$(( $(date +%s) - t0 ))
+check "AskUserQuestion is not offered for approval"  "[ -z \"\$out\" ] && [ $dt -le 4 ] && [ \"\$(curl -s -u x:pw localhost:$PORT/api/approvals | jq length)\" = 0 ]"
+# once the agent's turn ends it cannot still be waiting: a stale request is cleared
+curl -s -o /dev/null -X POST localhost:$PORT/api/approvals/request -H 'authorization: Bearer tok' -H 'content-type: application/json' -d '{"agent":"claude","session":"ap7","tool":"Bash","detail":"ls"}'
+check "a request is pending before the turn ends"    "[ \"\$(curl -s -u x:pw localhost:$PORT/api/approvals | jq length)\" = 1 ]"
+sleep 2; post_ev '{"agent":"claude","hook":"Stop","session":"ap7","cwd":"/w/ap","final":"Done."}'
+check "the Stop clears a request the agent is no longer waiting on" "[ \"\$(curl -s -u x:pw localhost:$PORT/api/approvals | jq length)\" = 0 ]"
 "$A" disable-replies >/dev/null
 t0=$(date +%s); out="$(perm ap5 "ls" | AGENT_CAL_APPROVE_WAIT=20 "$A" event claude)"; dt=$(( $(date +%s) - t0 ))
 check "with replies off it never waits and files nothing" "[ -z \"\$out\" ] && [ $dt -le 4 ] && [ \"\$(curl -s -u x:pw localhost:$PORT/api/approvals | jq length)\" = 0 ]"

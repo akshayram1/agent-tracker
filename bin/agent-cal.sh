@@ -476,7 +476,9 @@ live_reply() {   # agent native-session final-text
 # on the hub and waits a short while for Approve or Deny. It answers with Claude's documented decision JSON; if nobody
 # answers in time it prints nothing, so Claude Code's own prompt takes over exactly as before.
 #   AGENT_CAL_APPROVE=on|off            (default on; needs AGENT_CAL_REPLIES=1 like every remote control)
-#   AGENT_CAL_APPROVE_WAIT=<seconds>    (default 25, at most 80; the PermissionRequest hook timeout is 90)
+#   AGENT_CAL_APPROVE_WAIT=<seconds>    (default 120, at most 300; the PermissionRequest hook timeout is 330)
+# The agent's own dialog is already on screen while this waits (checked on a real session), so a long wait costs you nothing
+# at the keyboard: answer there and the hub's copy of the request is cleared when the agent moves on.
 # Claude's own deny rules still apply: an "allow" from here never overrides a matching deny rule.
 hub_post() {   # path json
   curl -sS -f -m 10 -X POST "${AGENT_CAL_URL:-$DEFAULT_URL}$1" -H "authorization: Bearer ${AGENT_CAL_TOKEN:-}" \
@@ -486,9 +488,12 @@ hub_post() {   # path json
 approval_wait() {   # native-session input-json
   [ "${AGENT_CAL_REPLIES:-0}" = 1 ] || return 1
   [ "${AGENT_CAL_APPROVE:-on}" != off ] || return 1
-  local wait="${AGENT_CAL_APPROVE_WAIT:-25}" body r id st end
-  case "$wait" in ''|*[!0-9]*) wait=25 ;; esac
-  [ "$wait" -le 80 ] || wait=80
+  local wait="${AGENT_CAL_APPROVE_WAIT:-120}" body r id st end tool
+  case "$wait" in ''|*[!0-9]*) wait=120 ;; esac
+  [ "$wait" -le 300 ] || wait=300
+  # a question the agent asks you is answered by choosing an option in its window; Approve / Deny would mean nothing
+  tool="$(printf '%s' "$2" | jq -r '.tool_name // ""' 2>/dev/null)"
+  case "$tool" in AskUserQuestion|ExitPlanMode) return 1 ;; esac
   # the full command (not the 140-char timeline summary) so you know exactly what you are approving
   body="$(printf '%s' "$2" | jq -c --arg s "$1" "$JQ_DEFS"'{
       agent: "claude", session: $s, tool: (.tool_name // "" | tostring),
@@ -544,13 +549,13 @@ merge_hooks() {
   if [ -f "$file" ]; then cur="$(cat "$file")"; else cur='{}'; fi
   printf '%s' "$cur" | jq -e . >/dev/null 2>&1 || { say "  ! $file is not valid JSON, skipping"; return 1; }
   if [ "$style" = claude ]; then
-    # Claude Code's Stop and PermissionRequest hooks can wait up to 80s (inbox reply / dashboard approval): 90s timeout, others default
+    # Claude Code's Stop hook can wait up to 80s for an inbox reply (90s timeout); PermissionRequest up to 300s for an approval (330s)
     out="$(printf '%s' "$cur" | jq --arg cmd "$cmd" --arg mark "$MARK" --arg evs "$events" --arg agent "$agent" '
       .hooks //= {} |
       reduce ($evs | split(" "))[] as $e (.;
         .hooks[$e] = ((.hooks[$e] // [])
           | map(select(((.hooks // []) | any((.command // "") | contains($mark))) | not))
-          + [{hooks: [{type: "command", command: $cmd} + (if ($e == "Stop" or $e == "PermissionRequest") and $agent == "claude" then {timeout: 90} else {} end)]}]))')"
+          + [{hooks: [{type: "command", command: $cmd} + (if $agent == "claude" and $e == "Stop" then {timeout: 90} elif $agent == "claude" and $e == "PermissionRequest" then {timeout: 330} else {} end)]}]))')"
   else
     out="$(printf '%s' "$cur" | jq --arg cmd "$cmd" --arg mark "$MARK" --arg evs "$events" '
       .version //= 1 | .hooks //= {} |
@@ -613,7 +618,7 @@ save_config() {   # $1 url  $2 token
     printf 'AGENT_CAL_LIVE=%q\n' "${AGENT_CAL_LIVE:-question}"
     printf 'AGENT_CAL_LIVE_WAIT=%q\n' "${AGENT_CAL_LIVE_WAIT:-45}"
     printf 'AGENT_CAL_APPROVE=%q\n' "${AGENT_CAL_APPROVE:-on}"
-    printf 'AGENT_CAL_APPROVE_WAIT=%q\n' "${AGENT_CAL_APPROVE_WAIT:-25}"
+    printf 'AGENT_CAL_APPROVE_WAIT=%q\n' "${AGENT_CAL_APPROVE_WAIT:-120}"
   } >"$CONF"
   chmod 600 "$CONF"
   say "  + saved $CONF"

@@ -4,7 +4,7 @@
 // An approval is only actionable while the hook is still waiting (WAIT_MS); after that the agent's own prompt takes over.
 import { basename } from 'node:path';
 
-const WAIT_MS = 120_000;     // generous: the hook waits 25 s by default (80 s at most)
+const WAIT_MS = 330_000;     // the hook waits 120 s by default (300 s at most); a finished turn clears it sooner
 
 const err = (status, message) => Object.assign(new Error(message), { status });
 const clip = (s, n) => String(s ?? '').slice(0, n);
