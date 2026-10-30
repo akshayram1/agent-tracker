@@ -2,7 +2,7 @@
   "$schema": "https://openapi.vercel.sh/vercel.json",
   "regions": ["bom1"],
   "functions": {
-    "api/index.mjs": { "includeFiles": "{web,bin}/**" }
+    "api/index.mjs": { "includeFiles": "{web,bin}/**", "maxDuration": 30 }
   },
   "rewrites": [{ "source": "/(.*)", "destination": "/api/index" }]
 }

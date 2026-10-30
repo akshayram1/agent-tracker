@@ -11,6 +11,9 @@ const TIMED_TOOLS = new Set(['WebFetch', 'WebSearch', 'Read', 'Glob', 'Grep']);
 const NEVER_AHEAD = new Set(['Bash', 'AskUserQuestion', 'ExitPlanMode']);
 const WAIT_MS = 330_000;     // the hook waits 120 s by default (300 s at most); a finished turn clears it sooner
 
+const POLL_MS = 250;          // how often a held request looks at the database
+const MAX_HOLD_MS = 25_000;   // a held request never lasts longer than this (the function limit is 30 s)
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const err = (status, message) => Object.assign(new Error(message), { status });
 const clip = (s, n) => String(s ?? '').slice(0, n);
 
@@ -36,6 +39,39 @@ export class Approvals {
       return { id: row.id, status: 'allowed', rule: rule.kind };
     }
     return { id: row.id, status: 'pending' };
+  }
+
+  /**
+   * Long polls. A caller holds one request open and gets the answer the moment something changes, instead of asking
+   * every few seconds: the dashboard watches the pending list, the hook waits for your Approve or Deny.
+   */
+  async version(uid) {
+    const [r] = await this.db.query(
+      `SELECT COALESCE(MAX(id), 0) AS m,
+              COUNT(*) FILTER (WHERE status = 'pending' AND at > $2)::int AS p,
+              COALESCE(SUM(id) FILTER (WHERE status = 'pending' AND at > $2), 0) AS sum
+         FROM approvals WHERE user_id = $1`, [uid, Date.now() - WAIT_MS]);
+    return `${r.m}:${r.p}:${r.sum}`;
+  }
+
+  /** Returns the pending list as soon as it differs from `since`, or after waitMs with the unchanged list. */
+  async watch(uid, since, waitMs) {
+    const end = Date.now() + Math.min(Math.max(waitMs, 0), MAX_HOLD_MS);
+    for (;;) {
+      const v = await this.version(uid);
+      if (v !== since || Date.now() >= end) return { version: v, list: await this.pending(uid) };
+      await sleep(POLL_MS);
+    }
+  }
+
+  /** Returns the request's status as soon as it is no longer 'pending', or after waitMs. */
+  async waitStatus(uid, id, waitMs) {
+    const end = Date.now() + Math.min(Math.max(waitMs, 0), MAX_HOLD_MS);
+    for (;;) {
+      const { status } = await this.status(uid, id);
+      if (status !== 'pending' || Date.now() >= end) return { status };
+      await sleep(POLL_MS);
+    }
   }
 
   async status(uid, id) {

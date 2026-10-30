@@ -82,7 +82,7 @@ bin/agent-cal.sh setup             # install (backs up each config first)
 npm install
 npm start          # http://127.0.0.1:4577, data in ./data/pglite, no login
 npm run demo       # seed a sample day
-npm test           # 143 end-to-end checks (server, hooks, usage, auth, multi-user, installer)
+npm test           # 149 end-to-end checks (server, hooks, usage, auth, multi-user, installer)
 ```
 
 If `DATABASE_URL` is exported in your shell, `npm start` uses that database. Run `unset DATABASE_URL` first to stay local. The test suite unsets it for you.
@@ -123,7 +123,7 @@ What to know:
 
 When an agent is blocked on a permission prompt, a red **banner** appears at the top of the dashboard (with a **Review** button), the tab title gets `⚠ Approve?`, and, if you turned on **Browser alerts** in the avatar menu, you get a browser notification. The **Needs approval** tile opens the same popup: which agent and project, the tool, and the full command (secrets redacted). For Claude Code, **Approve** and **Deny** answer the agent:
 
-- Claude's `PermissionRequest` hook files the request on the hub and waits for your button (**120 s** by default, 300 s at most). It answers with Claude's documented decision JSON, so the command runs or is refused.
+- Claude's `PermissionRequest` hook files the request on the hub and waits for your button (**120 s** by default, 300 s at most). Nothing polls on a timer: the dashboard keeps one request open at the hub and the hook does too, and each is answered the instant something changes, so a request appears on screen and your Approve reaches the agent in well under a second plus network time. Approve also removes the card immediately in the page. A page you have not touched for 30 minutes drops to a gentle 8 s poll. It answers with Claude's documented decision JSON, so the command runs or is refused.
 - The agent's **own dialog stays on screen the whole time** (checked on a real session), so you can answer at the keyboard instead; the hub's copy of the request is cleared when the agent's turn ends. If nobody answers in time, the hook prints nothing and Claude Code carries on exactly as before. Claude's deny rules still win: an Approve here never overrides them.
 - Questions the agent asks you (`AskUserQuestion`) are not approvals and are not offered.
 - Needs replies on (same switch as the inbox). Turn just this off with `AGENT_CAL_APPROVE=off`; change the wait with `AGENT_CAL_APPROVE_WAIT=<seconds>`.

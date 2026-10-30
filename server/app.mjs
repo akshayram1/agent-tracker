@@ -231,7 +231,8 @@ export function createApp() {
       if (path.startsWith('/api/approvals/status/') && req.method === 'GET') {
         const who = await tokenUser(req, users);
         if (!who) return send(res, 401, { error: 'bad token' });
-        return send(res, 200, await approvals.status(who.id, Number(path.split('/').pop())));
+        const id = Number(path.split('/').pop()), wait = Number(url.searchParams.get('wait')) || 0;
+        return send(res, 200, wait ? await approvals.waitStatus(who.id, id, wait * 1000) : await approvals.status(who.id, id));
       }
       if (path === '/api/approvals/finish' && req.method === 'POST') {
         const who = await tokenUser(req, users);
@@ -278,6 +279,9 @@ export function createApp() {
           return send(res, 200, await tracker.usage(me.id, since));
         }
         if (req.method === 'GET' && path === '/api/approvals') return send(res, 200, await approvals.pending(me.id));
+        if (req.method === 'GET' && path === '/api/approvals/watch') {
+          return send(res, 200, await approvals.watch(me.id, url.searchParams.get('v') || '', (Number(url.searchParams.get('wait')) || 0) * 1000));
+        }
         if (req.method === 'GET' && path === '/api/approvals/rules') return send(res, 200, await approvals.rules(me.id));
         if (req.method === 'POST' && path === '/api/approvals/preapprove') {
           const { session, tool, kind } = await readJson(req);

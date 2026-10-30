@@ -488,7 +488,7 @@ hub_post() {   # path json
 approval_wait() {   # native-session input-json
   [ "${AGENT_CAL_REPLIES:-0}" = 1 ] || return 1
   [ "${AGENT_CAL_APPROVE:-on}" != off ] || return 1
-  local wait="${AGENT_CAL_APPROVE_WAIT:-120}" body r id st end tool
+  local wait="${AGENT_CAL_APPROVE_WAIT:-120}" body r id st end tool left
   case "$wait" in ''|*[!0-9]*) wait=120 ;; esac
   [ "$wait" -le 300 ] || wait=300
   # a question the agent asks you is answered by choosing an option in its window; Approve / Deny would mean nothing
@@ -504,7 +504,12 @@ approval_wait() {   # native-session input-json
   end=$(( $(date +%s) + wait ))
   st="$(jq -r '.status // empty' <<<"$r" 2>/dev/null)"           # a request you approved ahead of time is answered at once
   while [ "$(date +%s)" -lt "$end" ]; do
-    [ "$st" = pending ] || [ -z "$st" ] && { sleep 2; st="$(hub_get "/api/approvals/status/$id" 2>/dev/null | jq -r '.status // empty' 2>/dev/null)"; }
+    if [ "$st" = pending ] || [ -z "$st" ]; then
+      # one request the hub holds open until you press Approve or Deny (no polling delay); re-asked every ~20s
+      left=$(( end - $(date +%s) )); [ "$left" -le 20 ] || left=20; [ "$left" -ge 1 ] || left=1
+      st="$(curl -sS -f -m $(( left + 8 )) -H "authorization: Bearer ${AGENT_CAL_TOKEN:-}" \
+            "${AGENT_CAL_URL:-$DEFAULT_URL}/api/approvals/status/$id?wait=$left" 2>/dev/null | jq -r '.status // empty' 2>/dev/null)" || { sleep 1; st=""; }
+    fi
     case "$st" in
       allowed)
         hub_post /api/approvals/finish "{\"id\":$id,\"status\":\"used\"}" >/dev/null

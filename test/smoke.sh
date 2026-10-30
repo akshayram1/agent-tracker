@@ -319,6 +319,29 @@ api_post /api/approvals/decide "{\"id\":$AID,\"decision\":\"deny\"}" >/dev/null
 wait $AP
 check "Deny reaches the hook as a deny decision with a reason" "jq -e '.hookSpecificOutput.decision.behavior == \"deny\" and (.hookSpecificOutput.decision.message | length > 0)' '$TMP/ap2.out' >/dev/null"
 
+# speed: held requests answer the moment something changes (no polling delay)
+now_ms() { python3 -c 'import time; print(int(time.time()*1000))'; }
+( perm ap9 "echo hi" | AGENT_CAL_APPROVE_WAIT=30 "$A" event claude >"$TMP/ap9.out" ) &
+AP=$!; wait_pending; T_DECIDE=$(now_ms)
+api_post /api/approvals/decide "{\"id\":$AID,\"decision\":\"allow\"}" >/dev/null
+for _ in $(seq 1 100); do [ -s "$TMP/ap9.out" ] && break; sleep 0.05; done; T_DONE=$(now_ms); wait $AP
+LAT=$(( T_DONE - T_DECIDE ))
+check "Approve reaches the hook in under 1.5s (held request, not a poll) [${LAT}ms]" "[ $LAT -lt 1500 ] && jq -e '.hookSpecificOutput.decision.behavior == \"allow\"' '$TMP/ap9.out' >/dev/null"
+
+W0="$(curl -s -u x:pw "localhost:$PORT/api/approvals/watch?v=&wait=0")"
+WV="$(echo "$W0" | jq -r .version)"
+check "watch returns a version and the pending list"  "echo '$W0' | jq -e '(.version | type == \"string\") and (.list | type == \"array\")' >/dev/null"
+t0=$(now_ms); curl -s -u x:pw "localhost:$PORT/api/approvals/watch?v=$WV&wait=2" >/dev/null; dt=$(( $(now_ms) - t0 ))
+check "with nothing new, watch holds for the wait and then returns [${dt}ms]" "[ $dt -ge 1700 ] && [ $dt -lt 5000 ]"
+( curl -s -u x:pw "localhost:$PORT/api/approvals/watch?v=$WV&wait=15" >"$TMP/watch.out"; now_ms >"$TMP/watch.t" ) &
+WP=$!; sleep 1; T_NEW=$(now_ms)
+curl -s -o /dev/null -X POST localhost:$PORT/api/approvals/request -H 'authorization: Bearer tok' -H 'content-type: application/json' -d '{"agent":"claude","session":"wt1","tool":"Write","detail":"/w/x"}'
+wait $WP; WLAT=$(( $(cat "$TMP/watch.t") - T_NEW ))
+check "a new request wakes the watching dashboard in under 1.5s [${WLAT}ms]" "[ $WLAT -lt 1500 ] && jq -e '.list | map(select(.tool == \"Write\")) | length >= 1' '$TMP/watch.out' >/dev/null"
+check "watch needs the dashboard login"             "[ \$(curl -s -o /dev/null -w '%{http_code}' 'localhost:$PORT/api/approvals/watch?v=&wait=0') = 401 ]"
+check "the decision wait needs the Bearer token"    "[ \$(curl -s -o /dev/null -w '%{http_code}' 'localhost:$PORT/api/approvals/status/1?wait=1') = 401 ]"
+curl -s -o /dev/null -u x:pw -X POST localhost:$PORT/api/approvals/decide -H 'content-type: application/json' -d "{\"id\":$(curl -s -u x:pw localhost:$PORT/api/approvals | jq -r '.[0].id'),\"decision\":\"deny\"}"
+
 t0=$(date +%s); out="$(perm ap3 "ls" | AGENT_CAL_APPROVE_WAIT=3 "$A" event claude)"; dt=$(( $(date +%s) - t0 ))
 check "if nobody answers the hook prints nothing, so Claude's own prompt takes over" "[ -z \"\$out\" ] && [ $dt -ge 2 ] && [ $dt -le 9 ]"
 check "an unanswered request expires and cannot be answered later" "[ \"\$(curl -s -u x:pw localhost:$PORT/api/approvals | jq length)\" = 0 ]"

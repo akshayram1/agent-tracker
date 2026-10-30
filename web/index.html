@@ -522,23 +522,29 @@ function renderStats() {
 }
 
 /* ───────── approvals popup ───────── */
-let apTimer = null;
+let apTimer = null, approvalRules = [];
 async function openApprovals() {
   menu.hidden = true;
   if (!$('dlgApprove').open) $('dlgApprove').showModal();
+  renderApprovals();                       // the list is already live (see watchApprovals): no waiting for a fetch
   await loadApprovals();
-  clearInterval(apTimer); apTimer = setInterval(loadApprovals, 2500);
+  clearInterval(apTimer); apTimer = setInterval(loadApprovals, 5000);
 }
 $('dlgApprove').addEventListener('close', () => { clearInterval(apTimer); apTimer = null; });
 
-async function loadApprovals() {
-  let list = [];
-  try { list = await api('/api/approvals'); } catch (e) { if (e.message === 'login') return; }
+async function loadApprovals() {          // rules change rarely; the pending list comes from the watcher
+  try { approvalRules = await api('/api/approvals/rules'); } catch (e) { if (e.message === 'login') return; }
+  renderApprovals();
+}
+
+function renderApprovals() {
+  if (!$('dlgApprove').open) return;
+  const list = pendingApprovals, rules = approvalRules;
   const covered = new Set(list.map((a) => a.session));
   // sessions that are blocked but not waiting on the dashboard (Codex, Cursor, or a hook that already gave up)
   const others = sessions.filter((x) => x.state === 'waiting' && !covered.has(x.id));
   const cards = list.map((a) => `
-    <div class="ap-card live">
+    <div class="ap-card live" data-card="${a.id}">
       <div class="ap-top"><span class="agi" style="background:var(--${agentClass(a.agent)})">${GLYPH[a.agent] || '•'}</span>
         <div><b>${esc(LABEL[a.agent] || a.agent)} · ${esc(a.project)}</b><div class="sub">asked ${ago(a.at)}</div></div>
         <span class="ap-tool" style="margin-left:auto">${esc(a.tool || 'tool')}</span></div>
@@ -557,8 +563,6 @@ async function loadApprovals() {
       <div class="sub" style="margin-top:8px;white-space:normal;overflow:visible;text-overflow:clip">This prompt is already open in the agent's own window and the dashboard can no longer reach it
         (its wait ran out, or the agent is in auto mode or runs Codex or Cursor). Answer it there. The buttons above approve its <i>next</i> request in advance.</div>
     </div>`)).join('');
-  let rules = [];
-  try { rules = await api('/api/approvals/rules'); } catch {}
   const ruleList = rules.length ? `<div style="margin-top:16px"><div class="sub" style="font-weight:700;text-transform:uppercase;letter-spacing:.06em;font-size:11px">Approved ahead</div>${
     rules.map((r) => `<div class="ap-card" style="padding:10px 12px;display:flex;align-items:center;gap:10px">
       <div style="flex:1"><b>${esc(r.tool)}</b> · ${esc(LABEL[r.agent] || r.agent)} · ${esc(r.project)}
@@ -576,6 +580,26 @@ function aheadButtons(x) {
   return `<button class="btn ok" data-pre="once" data-s="${esc(x.id)}" data-t="${esc(tool)}">Approve next ${esc(tool)} request</button>${
     SAFE_AHEAD.has(tool) ? `<button class="btn" data-pre="timed" data-s="${esc(x.id)}" data-t="${esc(tool)}">Approve ${esc(tool)} for 15 min</button>` : ''}`;
 }
+
+/* The approvals feed: one request held open at the hub, answered the instant something changes, so a new
+   request shows up (banner, title, notification) within a fraction of a second instead of at the next 5s poll.
+   If you have not touched the page for 30 minutes it drops to a gentle 8s poll so a forgotten tab costs nothing. */
+let apVersion = '', apActive = Date.now();
+['mousemove', 'keydown', 'touchstart', 'click', 'scroll'].forEach((ev) => addEventListener(ev, () => { apActive = Date.now(); }, { passive: true }));
+document.addEventListener('visibilitychange', () => { if (!document.hidden) apActive = Date.now(); });
+function applyApprovals(r) {
+  apVersion = r.version; pendingApprovals = r.list;
+  renderBanner(); renderApprovals();
+}
+async function watchApprovals() {
+  for (;;) {
+    const hold = Date.now() - apActive < 30 * 60_000;
+    try { applyApprovals(await api(`/api/approvals/watch?v=${encodeURIComponent(apVersion)}&wait=${hold ? 20 : 0}`)); }
+    catch (e) { if (e.message === 'login') return; await new Promise((r) => setTimeout(r, 2000)); continue; }
+    if (!hold) await new Promise((r) => setTimeout(r, 8000));
+  }
+}
+
 $('apBody').addEventListener('click', async (e) => {
   const pre = e.target.closest('[data-pre]'), cancel = e.target.closest('[data-cancel-rule]');
   if (pre || cancel) {
@@ -587,12 +611,13 @@ $('apBody').addEventListener('click', async (e) => {
     return loadApprovals();
   }
   const b = e.target.closest('[data-ap]'); if (!b) return;
-  b.closest('.ap-actions').querySelectorAll('button').forEach((x) => { x.disabled = true; });
-  try {
-    await api('/api/approvals/decide', { method: 'POST', body: { id: Number(b.dataset.ap), decision: b.dataset.d } });
-    toast(b.dataset.d === 'allow' ? 'Approved' : 'Denied');
-  } catch (err) { if (err.message !== 'login') toast(err.message); }
-  await loadApprovals(); tick();
+  // optimistic: the card leaves at once; the hub's answer to the agent is already on its way
+  const id = Number(b.dataset.ap), decision = b.dataset.d;
+  pendingApprovals = pendingApprovals.filter((a) => a.id !== id);
+  renderBanner(); renderApprovals();
+  toast(decision === 'allow' ? 'Approved' : 'Denied');
+  try { await api('/api/approvals/decide', { method: 'POST', body: { id, decision } }); }
+  catch (err) { if (err.message !== 'login') toast(err.message); apVersion = ''; }     // refetch the real list
 });
 
 /* ───────── usage & cost ───────── */
@@ -1067,14 +1092,13 @@ async function tick() {
     const t0 = new Date(); t0.setHours(0, 0, 0, 0);
     const { start, end } = win();
     const iso = (ms) => encodeURIComponent(new Date(ms).toISOString());
-    const [s, td, ev, ut, ap] = await Promise.all([
+    const [s, td, ev, ut] = await Promise.all([
       api('/api/sessions'),
       api(`/api/calendar?start=${iso(+t0)}&end=${iso(Date.now() + H)}`),
       view === 'timeline' ? api(`/api/calendar?start=${iso(start)}&end=${iso(end)}`) : Promise.resolve(events),
       api(`/api/usage?start=${iso(+t0)}`),
-      api('/api/approvals'),
     ]);
-    sessions = s; today = td; events = ev; usageToday = ut; pendingApprovals = ap; renderBanner();
+    sessions = s; today = td; events = ev; usageToday = ut; renderApprovals();
     if (sessions.length || events.length || today.length) everHadData = true;
     renderStats();
     if (view === 'timeline') renderTimeline(); else if (view === 'calendar') { renderSessions(); cal && cal.refetchEvents(); }
@@ -1100,6 +1124,7 @@ renderRanges();
 loadMe();
 setView(['calendar', 'inbox'].includes(view) ? view : 'timeline');
 setInterval(tick, 5000);   // polling, not SSE: serverless hosting cannot hold a stream open
+watchApprovals();          // approvals use a held request instead (see above)
 </script>
 </body>
 </html>
