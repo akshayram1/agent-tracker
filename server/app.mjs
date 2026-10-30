@@ -278,6 +278,16 @@ export function createApp() {
           return send(res, 200, await tracker.usage(me.id, since));
         }
         if (req.method === 'GET' && path === '/api/approvals') return send(res, 200, await approvals.pending(me.id));
+        if (req.method === 'GET' && path === '/api/approvals/rules') return send(res, 200, await approvals.rules(me.id));
+        if (req.method === 'POST' && path === '/api/approvals/preapprove') {
+          const { session, tool, kind } = await readJson(req);
+          return send(res, 201, await approvals.preapprove(me.id, String(session || ''), String(tool || ''), String(kind || '')));
+        }
+        if (req.method === 'POST' && path === '/api/approvals/cancel-rule') {
+          const { id } = await readJson(req);
+          await approvals.cancelRule(me.id, Number(id));
+          return send(res, 200, { ok: true });
+        }
         if (req.method === 'POST' && path === '/api/approvals/decide') {
           const { id, decision } = await readJson(req);
           await approvals.decide(me.id, Number(id), decision);

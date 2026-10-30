@@ -553,11 +553,39 @@ async function loadApprovals() {
       <div class="ap-top"><span class="agi" style="background:var(--${agentClass(x.agent)})">${GLYPH[x.agent] || '•'}</span>
         <div><b>${esc(LABEL[x.agent] || x.agent)} · ${esc(x.project)}</b><div class="sub">${ago(x.lastAt)}</div></div></div>
       <div class="ap-cmd">${esc(x.summary || 'waiting for permission')}</div>
-      <div class="ap-actions"><span class="sub">Answer this one in the agent's own window: it isn't waiting on the dashboard.</span></div>
+      <div class="ap-actions">${aheadButtons(x)}</div>
+      <div class="sub" style="margin-top:8px;white-space:normal;overflow:visible;text-overflow:clip">This prompt is already open in the agent's own window and the dashboard can no longer reach it
+        (its wait ran out, or the agent is in auto mode or runs Codex or Cursor). Answer it there. The buttons above approve its <i>next</i> request in advance.</div>
     </div>`)).join('');
-  $('apBody').innerHTML = cards || '<div class="ap-empty"><b>Nothing is waiting on you.</b><br>When an agent asks for permission it shows up here.</div>';
+  let rules = [];
+  try { rules = await api('/api/approvals/rules'); } catch {}
+  const ruleList = rules.length ? `<div style="margin-top:16px"><div class="sub" style="font-weight:700;text-transform:uppercase;letter-spacing:.06em;font-size:11px">Approved ahead</div>${
+    rules.map((r) => `<div class="ap-card" style="padding:10px 12px;display:flex;align-items:center;gap:10px">
+      <div style="flex:1"><b>${esc(r.tool)}</b> · ${esc(LABEL[r.agent] || r.agent)} · ${esc(r.project)}
+        <div class="sub">${r.kind === 'once' ? 'the next request only' : 'every request'} · until ${fmtTime(r.expiresAt)}</div></div>
+      <button class="btn" data-cancel-rule="${r.id}">Cancel</button></div>`).join('')}</div>` : '';
+  $('apBody').innerHTML = (cards || '<div class="ap-empty"><b>Nothing is waiting on you.</b><br>When an agent asks for permission it shows up here.</div>') + ruleList;
+}
+
+// Approve ahead: only for tools that can be approved without seeing the exact command (never Bash)
+const SAFE_AHEAD = new Set(['WebFetch', 'WebSearch', 'Read', 'Glob', 'Grep']);
+const toolOf = (x) => (/permission to use ([\w:.-]+)/i.exec(x.summary || '') || [])[1] || '';
+function aheadButtons(x) {
+  const tool = toolOf(x);
+  if (!tool || ['Bash', 'AskUserQuestion', 'ExitPlanMode'].includes(tool) || !['claude'].includes(x.agent)) return '<span class="sub">Nothing to approve ahead for this one.</span>';
+  return `<button class="btn ok" data-pre="once" data-s="${esc(x.id)}" data-t="${esc(tool)}">Approve next ${esc(tool)} request</button>${
+    SAFE_AHEAD.has(tool) ? `<button class="btn" data-pre="timed" data-s="${esc(x.id)}" data-t="${esc(tool)}">Approve ${esc(tool)} for 15 min</button>` : ''}`;
 }
 $('apBody').addEventListener('click', async (e) => {
+  const pre = e.target.closest('[data-pre]'), cancel = e.target.closest('[data-cancel-rule]');
+  if (pre || cancel) {
+    try {
+      if (pre) { await api('/api/approvals/preapprove', { method: 'POST', body: { session: pre.dataset.s, tool: pre.dataset.t, kind: pre.dataset.pre } });
+                 toast(pre.dataset.pre === 'once' ? `Next ${pre.dataset.t} request will be approved` : `${pre.dataset.t} approved for 15 min`); }
+      else { await api('/api/approvals/cancel-rule', { method: 'POST', body: { id: Number(cancel.dataset.cancelRule) } }); toast('Cancelled'); }
+    } catch (err) { if (err.message !== 'login') toast(err.message); }
+    return loadApprovals();
+  }
   const b = e.target.closest('[data-ap]'); if (!b) return;
   b.closest('.ap-actions').querySelectorAll('button').forEach((x) => { x.disabled = true; });
   try {

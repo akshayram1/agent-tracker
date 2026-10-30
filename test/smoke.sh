@@ -324,6 +324,28 @@ check "if nobody answers the hook prints nothing, so Claude's own prompt takes o
 check "an unanswered request expires and cannot be answered later" "[ \"\$(curl -s -u x:pw localhost:$PORT/api/approvals | jq length)\" = 0 ]"
 t0=$(date +%s); out="$(perm ap4 "ls" | AGENT_CAL_APPROVE=off AGENT_CAL_APPROVE_WAIT=20 "$A" event claude)"; dt=$(( $(date +%s) - t0 ))
 check "AGENT_CAL_APPROVE=off never waits"         "[ -z \"\$out\" ] && [ $dt -le 4 ]"
+# approve ahead: allow a chat's next request(s) before the agent asks
+post_ev '{"agent":"claude","hook":"Stop","session":"ap8","cwd":"/w/ap8","final":"Idle."}'
+pre() { curl -s -o /dev/null -w '%{http_code}' -u x:pw -X POST localhost:$PORT/api/approvals/preapprove -H 'content-type: application/json' -d "{\"session\":\"owner:claude:ap8\",\"tool\":\"$1\",\"kind\":\"$2\"}"; }
+tool_perm() { jq -cn --arg t "$1" '{hook_event_name:"PermissionRequest",session_id:"ap8",cwd:"/w/ap8",tool_name:$t,tool_input:{url:"https://example.com",file_path:"/w/x"}}'; }
+check "Bash can never be approved ahead of time"       "[ \$(pre Bash once) = 400 ]"
+check "Write can be approved ahead only for one request" "[ \$(pre Write timed) = 400 ]"
+check "an unknown conversation is refused"             "[ \$(curl -s -o /dev/null -w '%{http_code}' -u x:pw -X POST localhost:$PORT/api/approvals/preapprove -H 'content-type: application/json' -d '{\"session\":\"owner:claude:nope\",\"tool\":\"WebFetch\",\"kind\":\"once\"}') = 404 ]"
+check "approve-ahead rule is created"                  "[ \$(pre Write once) = 201 ]"
+t0=$(date +%s); out="$(tool_perm Write | AGENT_CAL_APPROVE_WAIT=20 "$A" event claude)"; dt=$(( $(date +%s) - t0 ))
+check "a request that matches the rule is allowed at once, without waiting" "echo '$out' | jq -e '.hookSpecificOutput.decision.behavior == \"allow\"' >/dev/null && [ $dt -le 5 ]"
+t0=$(date +%s); out="$(tool_perm Write | AGENT_CAL_APPROVE_WAIT=3 "$A" event claude)"; dt=$(( $(date +%s) - t0 ))
+check "a once-rule is used up: the next request is not auto-approved" "[ -z \"\$out\" ] && [ $dt -ge 2 ]"
+check "WebFetch can be approved for a stretch of time"  "[ \$(pre WebFetch timed) = 201 ]"
+ok1="$(tool_perm WebFetch | AGENT_CAL_APPROVE_WAIT=20 "$A" event claude | jq -r '.hookSpecificOutput.decision.behavior')"
+ok2="$(tool_perm WebFetch | AGENT_CAL_APPROVE_WAIT=20 "$A" event claude | jq -r '.hookSpecificOutput.decision.behavior')"
+check "a timed rule serves several requests"            "[ \"$ok1\" = allow ] && [ \"$ok2\" = allow ]"
+check "the rule does not cover other tools"             "[ -z \"\$(tool_perm Grep | AGENT_CAL_APPROVE_WAIT=2 \"$A\" event claude)\" ]"
+RID="$(curl -s -u x:pw localhost:$PORT/api/approvals/rules | jq -r '[.[] | select(.tool=="WebFetch")][0].id')"
+check "active rules are listed"                         "[ -n \"$RID\" ] && [ \"$RID\" != null ]"
+curl -s -o /dev/null -u x:pw -X POST localhost:$PORT/api/approvals/cancel-rule -H 'content-type: application/json' -d "{\"id\":$RID}"
+check "a cancelled rule stops approving"                "[ -z \"\$(tool_perm WebFetch | AGENT_CAL_APPROVE_WAIT=2 \"$A\" event claude)\" ]"
+
 # a question the agent asks you is not an approval: no request is filed and the hook does not wait
 t0=$(date +%s); out="$(jq -cn '{hook_event_name:"PermissionRequest",session_id:"ap6",cwd:"/w/ap",tool_name:"AskUserQuestion",tool_input:{questions:[{question:"Which?"}]}}' | AGENT_CAL_APPROVE_WAIT=20 "$A" event claude)"; dt=$(( $(date +%s) - t0 ))
 check "AskUserQuestion is not offered for approval"  "[ -z \"\$out\" ] && [ $dt -le 4 ] && [ \"\$(curl -s -u x:pw localhost:$PORT/api/approvals | jq length)\" = 0 ]"
@@ -361,6 +383,7 @@ check "owner cannot see the user's sessions"  "! curl -s -u x:pw localhost:$PORT
 check "user cannot see the owner's sessions"  "! curl -s -b '$J2' localhost:$PORT/api/sessions | jq -e 'map(select(.agent == \"claude\")) | length > 0' >/dev/null"
 check "user cannot read the owner's inbox"        "[ \"\$(curl -s -b '$J2' localhost:$PORT/api/inbox | jq -c '.threads')\" = '[]' ]"
 check "user cannot reply into the owner's thread"  "[ \$(curl -s -o /dev/null -w '%{http_code}' -b '$J2' -X POST localhost:$PORT/api/inbox/reply -H 'content-type: application/json' -d '{\"session\":\"owner:claude:ib1\",\"text\":\"x\"}') = 404 ]"
+check "user cannot approve ahead for the owner's chat" "[ \$(curl -s -o /dev/null -w '%{http_code}' -b '$J2' -X POST localhost:$PORT/api/approvals/preapprove -H 'content-type: application/json' -d '{\"session\":\"owner:claude:ap8\",\"tool\":\"WebFetch\",\"kind\":\"once\"}') = 404 ]"
 check "user's token cannot claim the owner's replies" "[ \"\$(curl -s -H 'authorization: Bearer $TOK2' localhost:$PORT/api/replies/pending)\" = '[]' ]"
 curl -s -o /dev/null -u x:pw -X DELETE "localhost:$PORT/api/users/$NID" -H 'content-type: application/json'
 check "removed user's cookie stops working"  "[ \$(code -b '$J2' localhost:$PORT/api/sessions) = 401 ]"

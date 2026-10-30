@@ -110,6 +110,21 @@ const SCHEMA = `
     decided_at  BIGINT
   );
   CREATE INDEX IF NOT EXISTS approvals_user ON approvals(user_id, status, at);
+
+  -- "approve ahead": you allow a chat's next request(s) for a tool before the agent asks. The hook's next request
+  -- that matches is answered at once. 'once' is used up by one request; 'timed' covers a safe tool until it expires.
+  CREATE TABLE IF NOT EXISTS approval_rules (
+    id          BIGSERIAL PRIMARY KEY,
+    user_id     TEXT NOT NULL,
+    session_id  TEXT NOT NULL,
+    tool        TEXT NOT NULL,
+    kind        TEXT NOT NULL,              -- once | timed
+    created_at  BIGINT NOT NULL,
+    expires_at  BIGINT NOT NULL,
+    used        BOOLEAN NOT NULL DEFAULT false,
+    uses        INTEGER NOT NULL DEFAULT 0
+  );
+  CREATE INDEX IF NOT EXISTS approval_rules_lookup ON approval_rules(user_id, session_id, tool);
 `;
 
 const INT8 = 20;

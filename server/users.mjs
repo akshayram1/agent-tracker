@@ -96,6 +96,7 @@ export class Users {
       await q('DELETE FROM raw WHERE user_id = $1', [id]);
       await q('DELETE FROM inbox WHERE user_id = $1', [id]);
       await q('DELETE FROM approvals WHERE user_id = $1', [id]);
+      await q('DELETE FROM approval_rules WHERE user_id = $1', [id]);
       const r = await q('DELETE FROM users WHERE id = $1 RETURNING id', [id]);
       if (!r.length) throw Object.assign(new Error('no such user'), { status: 404 });
     });

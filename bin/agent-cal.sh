@@ -502,9 +502,9 @@ approval_wait() {   # native-session input-json
   id="$(jq -r '.id // empty' <<<"$r" 2>/dev/null)"
   [ -n "$id" ] || return 1
   end=$(( $(date +%s) + wait ))
+  st="$(jq -r '.status // empty' <<<"$r" 2>/dev/null)"           # a request you approved ahead of time is answered at once
   while [ "$(date +%s)" -lt "$end" ]; do
-    sleep 2
-    st="$(hub_get "/api/approvals/status/$id" 2>/dev/null | jq -r '.status // empty' 2>/dev/null)"
+    [ "$st" = pending ] || [ -z "$st" ] && { sleep 2; st="$(hub_get "/api/approvals/status/$id" 2>/dev/null | jq -r '.status // empty' 2>/dev/null)"; }
     case "$st" in
       allowed)
         hub_post /api/approvals/finish "{\"id\":$id,\"status\":\"used\"}" >/dev/null

@@ -82,7 +82,7 @@ bin/agent-cal.sh setup             # install (backs up each config first)
 npm install
 npm start          # http://127.0.0.1:4577, data in ./data/pglite, no login
 npm run demo       # seed a sample day
-npm test           # 131 end-to-end checks (server, hooks, usage, auth, multi-user, installer)
+npm test           # 143 end-to-end checks (server, hooks, usage, auth, multi-user, installer)
 ```
 
 If `DATABASE_URL` is exported in your shell, `npm start` uses that database. Run `unset DATABASE_URL` first to stay local. The test suite unsets it for you.
@@ -127,6 +127,7 @@ When an agent is blocked on a permission prompt, a red **banner** appears at the
 - The agent's **own dialog stays on screen the whole time** (checked on a real session), so you can answer at the keyboard instead; the hub's copy of the request is cleared when the agent's turn ends. If nobody answers in time, the hook prints nothing and Claude Code carries on exactly as before. Claude's deny rules still win: an Approve here never overrides them.
 - Questions the agent asks you (`AskUserQuestion`) are not approvals and are not offered.
 - Needs replies on (same switch as the inbox). Turn just this off with `AGENT_CAL_APPROVE=off`; change the wait with `AGENT_CAL_APPROVE_WAIT=<seconds>`.
+- **Approve ahead.** If a prompt is already open in the agent's window, the dashboard can no longer reach it (its hook stopped waiting). On such a card you can press **Approve next <tool> request**, or for safe read-only tools (WebFetch, WebSearch, Read, Glob, Grep) **Approve <tool> for 15 min**. When that chat asks again, the hook is answered at once. Rules are scoped to that one chat and tool, expire after 15 minutes, show under "Approved ahead" and can be cancelled. **Bash can never be approved ahead** (you couldn't know which command you were allowing), and Write/Edit only for the next request.
 - Codex, Cursor and Grok approvals are listed but read-only: answer them in the agent's window.
 - Only **interactive** Claude Code sessions in the default permission mode ask for permission through this hook. A headless run (`claude -p`, which "Send in background" uses) never fires `PermissionRequest`, and in **auto mode** a classifier decides instead, so neither reaches the popup.
 - Settings in `~/.agent-tracker/config` can be overridden for one run with an environment variable, e.g. `AGENT_CAL_LIVE=off`.
