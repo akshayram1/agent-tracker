@@ -7,3 +7,6 @@
 data/
 node_modules/
 supabase/
+
+# reference copy of an external repo (not ours; never commit it)
+reference/
