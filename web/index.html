@@ -191,6 +191,44 @@
   .ev-stale { opacity: .55; } .ev-live { box-shadow: 0 0 0 2px var(--ok); }
   .ev-approval { background: var(--alert); } .ev-approval.done { background: var(--muted); }
 
+
+  /* inbox */
+  .badge-n { display: inline-grid; place-items: center; min-width: 18px; height: 18px; padding: 0 5px; margin-left: 6px; border-radius: 999px;
+    background: var(--alert); color: #fff; font-size: 11px; font-weight: 700; vertical-align: 1px; }
+  main[data-view="inbox"] { grid-template-columns: minmax(0, 1fr); }
+  .inbox { display: grid; grid-template-columns: 320px minmax(0, 1fr); height: max(520px, calc(100vh - 270px)); overflow: hidden; border-radius: 14px; }
+  .ib-list { border-right: 1px solid var(--line); overflow: auto; }
+  .ib-item { display: block; width: 100%; text-align: left; padding: 12px 14px; border: 0; border-bottom: 1px solid var(--line); background: none; cursor: pointer; }
+  .ib-item:hover, .ib-item.on { background: var(--soft); }
+  .ib-item .top { display: flex; align-items: center; gap: 8px; }
+  .ib-item .pv { color: var(--muted); font-size: 12.5px; margin-top: 3px; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
+  .ib-item.unread .nm { font-weight: 750; }
+  .udot { width: 8px; height: 8px; border-radius: 50%; background: var(--alert); flex: none; margin-left: auto; }
+  .ask { font-size: 10px; font-weight: 800; text-transform: uppercase; letter-spacing: .06em; color: var(--alert); margin-left: auto; }
+  .ib-chat { display: flex; flex-direction: column; min-width: 0; min-height: 0; }
+  .ib-head { padding: 12px 16px; border-bottom: 1px solid var(--line); display: flex; align-items: center; gap: 10px; min-height: 49px; }
+  .ib-msgs { flex: 1; overflow: auto; padding: 16px; display: flex; flex-direction: column; gap: 12px; min-height: 0; }
+  .bub { max-width: min(680px, 86%); padding: 10px 13px; border-radius: 14px; white-space: pre-wrap; overflow-wrap: anywhere; line-height: 1.5; font-size: 14px; }
+  .bub.agent { align-self: flex-start; background: var(--soft); border-top-left-radius: 4px; }
+  .bub.agent.q { box-shadow: inset 3px 0 0 var(--alert); }
+  .bub.user { align-self: flex-end; background: linear-gradient(135deg, var(--accent), var(--accent-2)); color: #fff; border-top-right-radius: 4px; }
+  .bub .meta { display: block; margin-top: 6px; font-size: 11px; opacity: .72; white-space: normal; }
+  .bub.user .meta.fail { opacity: 1; font-weight: 650; }
+  .bub code { font-family: ui-monospace, "SF Mono", Menlo, monospace; font-size: .92em; background: rgba(127,127,127,.2); padding: 0 4px; border-radius: 4px; }
+  .bub pre { background: #121110; color: #f3efe7; padding: 10px 12px; border-radius: 8px; overflow: auto; margin: 6px 0; white-space: pre; font: 12.5px/1.5 ui-monospace, "SF Mono", Menlo, monospace; }
+  .ib-compose { border-top: 1px solid var(--line); padding: 12px; display: flex; gap: 10px; align-items: flex-end; }
+  .ib-compose textarea { flex: 1; resize: none; min-height: 44px; max-height: 160px; padding: 11px 13px; border: 1px solid var(--line); border-radius: 12px;
+    background: var(--bg); color: var(--ink); font: inherit; }
+  .ib-compose textarea:focus { outline: 3px solid color-mix(in srgb, var(--accent) 30%, transparent); border-color: var(--accent); }
+  .ib-hint { padding: 0 16px 12px; color: var(--muted); font-size: 12px; }
+  .ib-hint code { background: var(--soft); padding: 1px 5px; border-radius: 4px; }
+  .ib-empty { margin: auto; max-width: 380px; text-align: center; color: var(--muted); padding: 24px; }
+  @media (max-width: 860px) {
+    .inbox { grid-template-columns: 1fr; height: auto; }
+    .ib-list { max-height: 220px; border-right: 0; border-bottom: 1px solid var(--line); }
+    .ib-msgs { min-height: 280px; max-height: 52vh; }
+  }
+
   /* details popover */
   #detail { position: fixed; right: 22px; bottom: 22px; width: min(380px, calc(100vw - 32px)); padding: 16px 18px; z-index: 20; }
   #detail h3 { margin: 0 28px 10px 0; font-size: 14px; }
@@ -248,6 +286,7 @@
   <div class="seg" role="group" aria-label="View">
     <button id="vTimeline" aria-pressed="true">Timeline</button>
     <button id="vCalendar" aria-pressed="false">Calendar</button>
+    <button id="vInbox" aria-pressed="false">Inbox<span class="badge-n" id="inboxBadge" hidden>0</span></button>
   </div>
   <div class="grow"></div>
   <div class="conn"><span class="dot" id="dot"></span><span id="connText">connecting…</span></div>
@@ -285,6 +324,21 @@
       <span><i style="background:var(--grok)"></i>Grok</span>
       <span><i style="background:var(--alert);border-radius:50%"></i>Needs approval</span>
       <span>Each bar is one turn (prompt → done). Ringed bars are running now.</span>
+    </div>
+  </section>
+
+  <section class="card" id="inboxCard" hidden>
+    <div class="inbox">
+      <div class="ib-list" id="ibList"></div>
+      <div class="ib-chat">
+        <div class="ib-head" id="ibHead"></div>
+        <div class="ib-msgs" id="ibMsgs"></div>
+        <div class="ib-compose">
+          <textarea id="ibText" rows="1" placeholder="Reply to the agent…  (Enter to send, Shift+Enter for a new line)" maxlength="4000" disabled></textarea>
+          <button class="btn primary" id="ibSend" disabled>Send</button>
+        </div>
+        <div class="ib-hint" id="ibHint"></div>
+      </div>
     </div>
   </section>
 
@@ -673,6 +727,101 @@ $('userRows').addEventListener('click', async (e) => {
   } catch (err) { toast(err.message); }
 });
 
+/* ───────── inbox ───────── */
+let inbox = { unread: 0, threads: [] };
+let openSession = store.get('inboxSession', '');
+let thread = null;
+const fmtMsg = (t) => String(t).split(/```/).map((p, i) =>
+  i % 2 ? `<pre>${esc(p.replace(/^[\w+-]*\n/, '').replace(/\n+$/, ''))}</pre>` : esc(p.replace(/^\n+|\n+$/g, '')).replace(/`([^`\n]+)`/g, '<code>$1</code>')).join('');
+
+function updateBadge() {
+  const n = inbox.unread;
+  $('inboxBadge').hidden = !n; $('inboxBadge').textContent = n > 99 ? '99+' : n;
+  document.title = n ? `(${n}) Agent Tracker` : 'Agent Tracker';
+}
+
+function renderInboxList() {
+  const box = $('ibList');
+  if (!inbox.threads.length) { box.innerHTML = ''; return; }
+  box.innerHTML = inbox.threads.map((t) => `
+    <button class="ib-item ${t.session === openSession ? 'on' : ''} ${t.unread ? 'unread' : ''}" data-s="${esc(t.session)}">
+      <div class="top"><span class="ag" style="background:var(--${agentClass(t.agent)})"></span>
+        <span class="nm">${esc(LABEL[t.agent] || t.agent)} · ${esc(t.project)}</span>
+        ${t.waiting ? '<span class="ask">asks</span>' : t.unread ? '<span class="udot"></span>' : ''}</div>
+      <div class="pv">${t.lastRole === 'user' ? 'You: ' : ''}${esc(t.preview)}</div>
+      <div class="sub" style="margin-top:2px">${ago(t.lastAt)}</div>
+    </button>`).join('');
+}
+
+function statusLine(m) {
+  if (m.status === 'delivered') return '<span class="meta">Sent to the agent ✓</span>';
+  if (m.status === 'failed') return `<span class="meta fail">Couldn't deliver: ${esc(m.note || 'unknown error')}</span>`;
+  if (m.status === 'delivering') return '<span class="meta">Sending to the agent…</span>';
+  const stale = Date.now() - m.at > 120000;
+  return `<span class="meta">${stale ? "Your Mac hasn't picked this up. Is it on, and are replies enabled? Run <code>agent-cal.sh enable-replies</code>" : 'Waiting for your Mac to pick this up…'}</span>`;
+}
+
+function renderThread() {
+  const box = $('ibMsgs'), t = thread;
+  if (!t) {
+    $('ibHead').innerHTML = '';
+    box.innerHTML = `<div class="ib-empty"><b>${inbox.threads.length ? 'Pick a conversation' : 'Nothing here yet'}</b><br>${
+      inbox.threads.length ? '' : 'When an agent asks you something or finishes a task, its last message lands here and you can answer it.'}</div>`;
+    $('ibText').disabled = $('ibSend').disabled = true; $('ibHint').textContent = ''; return;
+  }
+  const near = box.scrollHeight - box.scrollTop - box.clientHeight < 80;
+  $('ibHead').innerHTML = `<span class="ag" style="background:var(--${agentClass(t.agent)})"></span><b>${esc(LABEL[t.agent] || t.agent)} · ${esc(t.project)}</b>`;
+  box.innerHTML = t.messages.map((m) => `
+    <div class="bub ${m.role} ${m.role === 'agent' && m.question ? 'q' : ''}">${fmtMsg(m.text)}
+      ${m.role === 'user' ? statusLine(m) : `<span class="meta">${fmtTime(m.at)}${m.question ? ' · waiting for your answer' : ''}</span>`}</div>`).join('');
+  if (near || box.dataset.s !== t.session) box.scrollTop = box.scrollHeight;
+  box.dataset.s = t.session;
+  const can = t.canReply;
+  $('ibText').disabled = !can; $('ibSend').disabled = !can;
+  $('ibText').placeholder = can ? 'Reply to the agent…  (Enter to send, Shift+Enter for a new line)' : 'Replies work for Claude Code and Codex only';
+  $('ibHint').innerHTML = can ? 'Your Mac passes this to the agent within ~15 seconds. It needs replies switched on there: <code>agent-cal.sh enable-replies</code>.' : '';
+}
+
+async function loadThread(markRead = true) {
+  if (!openSession) { thread = null; return renderThread(); }
+  try { thread = await api(`/api/inbox/thread?session=${encodeURIComponent(openSession)}&read=${markRead && view === 'inbox' && !document.hidden ? 1 : 0}`); }
+  catch (e) { if (e.message === 'login') return; thread = null; }
+  renderThread();
+}
+
+async function loadInbox() {
+  inbox = await api('/api/inbox'); updateBadge();
+  if (view !== 'inbox') return;
+  if (!openSession || !inbox.threads.some((t) => t.session === openSession)) {
+    openSession = inbox.threads[0]?.session || ''; store.set('inboxSession', openSession);
+  }
+  renderInboxList(); await loadThread(true);
+  if (view === 'inbox') { inbox = await api('/api/inbox'); updateBadge(); renderInboxList(); }
+}
+
+$('ibList').addEventListener('click', async (e) => {
+  const b = e.target.closest('[data-s]'); if (!b) return;
+  openSession = b.dataset.s; store.set('inboxSession', openSession);
+  renderInboxList(); await loadThread(true);
+  inbox = await api('/api/inbox'); updateBadge(); renderInboxList();
+});
+
+async function sendReply() {
+  const text = $('ibText').value.trim();
+  if (!text || !openSession || $('ibSend').disabled) return;
+  $('ibSend').disabled = true;
+  try {
+    await api('/api/inbox/reply', { method: 'POST', body: { session: openSession, text } });
+    $('ibText').value = ''; $('ibText').style.height = '';
+    await loadThread(true);
+  } catch (e) { if (e.message !== 'login') toast(e.message); }
+  $('ibSend').disabled = !thread?.canReply;
+  $('ibText').focus();
+}
+$('ibSend').onclick = sendReply;
+$('ibText').addEventListener('keydown', (e) => { if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) { e.preventDefault(); sendReply(); } });
+$('ibText').addEventListener('input', () => { const t = $('ibText'); t.style.height = 'auto'; t.style.height = Math.min(160, t.scrollHeight) + 'px'; });
+
 /* ───────── calendar view ───────── */
 let cal;
 function calHeight() { return Math.max(420, innerHeight - $('calCard').getBoundingClientRect().top - 36); }
@@ -706,12 +855,15 @@ function setView(v) {
   $('vCalendar').setAttribute('aria-pressed', v === 'calendar');
   $('tlCard').hidden = v !== 'timeline';
   $('calCard').hidden = v !== 'calendar';
+  $('inboxCard').hidden = v !== 'inbox';
+  $('vInbox').setAttribute('aria-pressed', v === 'inbox');
   $('side').hidden = v !== 'calendar';
   if (v === 'calendar') { initCalendar(); cal && (cal.setOption('height', calHeight()), cal.updateSize(), cal.refetchEvents()); }
   tick();
 }
 $('vTimeline').onclick = () => setView('timeline');
 $('vCalendar').onclick = () => setView('calendar');
+$('vInbox').onclick = () => setView('inbox');
 
 $('ranges').addEventListener('click', (e) => {
   const b = e.target.closest('button'); if (!b) return;
@@ -750,7 +902,8 @@ async function tick() {
     sessions = s; today = td; events = ev; usageToday = ut;
     if (sessions.length || events.length || today.length) everHadData = true;
     renderStats();
-    if (view === 'timeline') renderTimeline(); else { renderSessions(); cal && cal.refetchEvents(); }
+    if (view === 'timeline') renderTimeline(); else if (view === 'calendar') { renderSessions(); cal && cal.refetchEvents(); }
+    await loadInbox();
     setConn(true);
   } catch (e) { if (e.message !== 'login') setConn(false); }
   finally { busy = false; if (again) { again = false; tick(); } }
@@ -770,7 +923,7 @@ addEventListener('resize', () => { if (cal && view === 'calendar') { cal.setOpti
 document.addEventListener('visibilitychange', () => { if (!document.hidden) tick(); });
 renderRanges();
 loadMe();
-setView(view === 'calendar' ? 'calendar' : 'timeline');
+setView(['calendar', 'inbox'].includes(view) ? view : 'timeline');
 setInterval(tick, 5000);   // polling, not SSE: serverless hosting cannot hold a stream open
 </script>
 </body>

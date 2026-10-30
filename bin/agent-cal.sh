@@ -37,6 +37,7 @@ JQ_DEFS='
       gsub("(?i)(sk-[A-Za-z0-9_-]{10,}|gh[pousr]_[A-Za-z0-9]{20,}|xox[baprs]-[A-Za-z0-9-]{10,}|AKIA[0-9A-Z]{16}|eyJ[A-Za-z0-9_-]{15,}\\.[A-Za-z0-9_.-]{10,}|Bearer +[A-Za-z0-9._~+/=-]{12,})"; "[redacted]")
     | gsub("(?i)(?<k>(password|passwd|secret|token|api[_-]?key|authorization)[\"'"'"']?[=: ]+)[^ \"'"'"']+"; "\(.k)[redacted]");
   def txt($n): (. // "") | tostring | redact | gsub("\\s+"; " ") | .[0:$n];
+  def keep($n): (. // "") | tostring | redact | .[0:$n];
 '
 JQ_REDUCE='
   {
@@ -116,8 +117,15 @@ cmd_event() {
   case "$agent:$lower" in claude:stop|claude:sessionend|codex:stop) want_usage=1 ;; esac
   [ "$want_usage" = 1 ] && transcript="$(printf '%s' "$input" | jq -r '.transcript_path // .transcriptPath // empty' 2>/dev/null)"
 
+  # The agent's last message (a question, or the end result) goes to the inbox. Redacted, clipped to 4000 chars.
+  local final=""
+  if [ "$agent:$lower" = claude:stop ] && [ "${AGENT_CAL_SEND_OUTPUT:-1}" = 1 ] && [ -f "$transcript" ]; then
+    final="$(last_claude_text "$transcript")"
+  fi
+
   # send in the background so the agent never waits on the network
   (
+    if [ -n "$final" ]; then payload="$(printf '%s' "$payload" | jq -c --arg f "$final" '. + {final: $f}')"; fi
     if [ "$want_usage" = 1 ]; then
       local u
       u="$(usage_for "$agent" "$transcript" "$(printf '%s' "$payload" | jq -r '.session')")"
@@ -165,6 +173,11 @@ CODEX_USAGE='
       cache_read: (.t.cached_input_tokens // 0)
     }] end'
 
+last_claude_text() {   # $1 = transcript; prints the last assistant message's text (all its text blocks)
+  tail -n 400 "$1" | jq -c -R 'fromjson? | select(.type == "assistant") | ([.message.content[]? | select(.type == "text") | .text] | join("\n")) | select(length > 0)' 2>/dev/null \
+    | tail -n 1 | jq -r "$JQ_DEFS keep(4000)" 2>/dev/null
+}
+
 usage_for() {   # agent transcript-path session-id
   local agent="$1" file="$2" sid="$3"
   if [ "$agent" = codex ] && [ ! -f "$file" ] && [ -n "$sid" ] && [ "$sid" != unknown ]; then
@@ -210,7 +223,8 @@ CODEX_SYNC='
         .ev = [$b + {hook: "PreToolUse", tool: ($l.payload.name | tostring | .[0:40]),
                      detail: ((($l.payload.input | tostring) | capture("\"cmd\"\\s*:\\s*\"(?<c>[^\"]{0,200})")? // {c: ""}) | .c | txt(140))}]
       elif $l.type == "event_msg" and $l.payload.type == "task_complete" then
-        .ev = [$b + {hook: "Stop"} + usage(.model; .tot)]
+        .ev = [$b + {hook: "Stop"} + usage(.model; .tot)
+               + (if $output == "1" and ($l.payload.last_agent_message // "") != "" then {final: ($l.payload.last_agent_message | keep(4000))} else {} end)]
       else . end;
     .ev[])'
 
@@ -231,7 +245,7 @@ codex_sync_file() {   # $1 = rollout file; advances the per-file line cursor onl
   cwd="$(head -n 40 "$f" | jq -r 'select(.type == "session_meta" or .type == "turn_context") | .payload.cwd // empty' 2>/dev/null | head -1)"
   model="$(grep '"type":"turn_context"' "$f" | tail -1 | jq -r '.payload.model // empty' 2>/dev/null)"
   events="$(tail -n +$((done + 1)) "$f" | head -n $((total - done)) | jq -c -R -n \
-    --arg sid "$sid" --arg cwd "$cwd" --arg model "$model" --arg prompt "${AGENT_CAL_SEND_PROMPT:-1}" \
+    --arg sid "$sid" --arg cwd "$cwd" --arg model "$model" --arg prompt "${AGENT_CAL_SEND_PROMPT:-1}" --arg output "${AGENT_CAL_SEND_OUTPUT:-1}" \
     "$JQ_DEFS $CODEX_SYNC" 2>/dev/null | jq -c -s "$CODEX_BATCH" 2>/dev/null)"
   local line sent=0
   while IFS= read -r line; do
@@ -277,17 +291,18 @@ install_codex_sync() {   # runs cmd_codex_sync every 15s through launchd
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0"><dict>
   <key>Label</key><string>$SYNC_LABEL</string>
-  <key>ProgramArguments</key><array><string>/bin/bash</string><string>$INSTALLED</string><string>codex-sync</string></array>
+  <key>ProgramArguments</key><array><string>/bin/bash</string><string>$INSTALLED</string><string>tick</string></array>
   <key>StartInterval</key><integer>15</integer>
   <key>RunAtLoad</key><true/>
   <key>ProcessType</key><string>Background</string>
+  <key>AbandonProcessGroup</key><true/>
   <key>StandardOutPath</key><string>$HOME_DIR/codex-sync.log</string>
   <key>StandardErrorPath</key><string>$HOME_DIR/codex-sync.log</string>
 </dict></plist>
 EOF
   launchctl bootout "gui/$(id -u)/$SYNC_LABEL" >/dev/null 2>&1 || true
   launchctl bootstrap "gui/$(id -u)" "$SYNC_PLIST" 2>&1 | sed 's/^/  ! /' || true
-  say "  + Codex sync running in the background (launchd: $SYNC_LABEL, every 15s, log: $HOME_DIR/codex-sync.log)"
+  say "  + background sync running (launchd: $SYNC_LABEL, every 15s, log: $HOME_DIR/codex-sync.log)"
 }
 
 uninstall_codex_sync() {
@@ -297,6 +312,93 @@ uninstall_codex_sync() {
   launchctl bootout "gui/$(id -u)/$SYNC_LABEL" >/dev/null 2>&1 || true
   rm -f "$SYNC_PLIST" && say "  - removed the Codex sync background job"
 }
+
+
+# ───────────────────── Replies: hand your inbox answers to the agent ─────────────────────
+# When you answer in the dashboard inbox, the hub queues the reply. If replies are switched on for this Mac
+# (AGENT_CAL_REPLIES=1, see `enable-replies`), we resume that agent's own session with it:
+#   claude -p --resume <session> "<reply>"      codex exec resume <session> "<reply>"
+# The agent runs under your normal permission settings: no bypass flags are ever passed.
+DELIVER_PATH="${AGENT_CAL_DELIVER_PATH:-$HOME/.local/bin:/opt/homebrew/bin:/usr/local/bin:$PATH}"
+
+hub_get() { curl -sS -f -m 15 -H "authorization: Bearer ${AGENT_CAL_TOKEN:-}" "${AGENT_CAL_URL:-$DEFAULT_URL}$1"; }
+hub_ack() {   # id ok note release
+  curl -sS -f -m 10 -o /dev/null -X POST "${AGENT_CAL_URL:-$DEFAULT_URL}/api/replies/ack" \
+    -H "authorization: Bearer ${AGENT_CAL_TOKEN:-}" -H 'content-type: application/json' \
+    --data "$(jq -cn --argjson id "$1" --argjson ok "$2" --arg note "$3" --argjson rel "${4:-false}" '{id:$id, ok:$ok, note:$note, release:$rel}')" 2>/dev/null
+}
+
+session_here() {   # agent native-session-id -> is that session on this Mac?
+  case "$1" in
+    claude) ls "${AGENT_CAL_CLAUDE_PROJECTS:-$HOME/.claude/projects}"/*/"$2.jsonl" >/dev/null 2>&1 ;;
+    codex)  ls "${AGENT_CAL_CODEX_SESSIONS:-$HOME/.codex/sessions}"/*/*/*/*"$2.jsonl" >/dev/null 2>&1 ;;
+    *) return 1 ;;
+  esac
+}
+
+deliver_one() {   # one queued reply as a JSON object
+  local row="$1" id agent sid cwd text prompt lock
+  id="$(jq -r .id <<<"$row")"; agent="$(jq -r .agent <<<"$row")"; sid="$(jq -r .session <<<"$row")"
+  cwd="$(jq -r '.cwd // ""' <<<"$row")"; text="$(jq -r .text <<<"$row")"
+
+  if ! session_here "$agent" "$sid"; then hub_ack "$id" false "session is not on this Mac" true; return; fi
+  if ! PATH="$DELIVER_PATH" command -v "$agent" >/dev/null 2>&1; then hub_ack "$id" false "$agent was not found on this Mac" false; return; fi
+  lock="$HOME_DIR/.deliver-$(printf '%s' "$sid" | tr -c 'A-Za-z0-9' '_').lock"
+  if ! mkdir "$lock" 2>/dev/null; then
+    if find "$lock" -maxdepth 0 -mmin +60 2>/dev/null | grep -q .; then rmdir "$lock" 2>/dev/null; mkdir "$lock" 2>/dev/null || { hub_ack "$id" false "" true; return; }
+    else hub_ack "$id" false "" true; return; fi    # the agent is still busy with the previous reply: try again later
+  fi
+
+  prompt="[Reply from your Agent Tracker inbox] $text"
+  printf '%s\t%s\t%s\t%s\n' "$(date '+%F %T')" "$agent" "$sid" "$(printf '%s' "$text" | tr '\n' ' ' | cut -c1-70)" >>"$HOME_DIR/deliveries.log"
+  (
+    [ -d "$cwd" ] && cd "$cwd" || cd "$HOME"
+    export PATH="$DELIVER_PATH"
+    case "$agent" in
+      claude) out="$(claude -p --resume "$sid" "$prompt" </dev/null 2>&1)"; rc=$? ;;
+      codex)  out="$(codex exec resume "$sid" "$prompt" </dev/null 2>&1)"; rc=$? ;;
+    esac
+    rmdir "$lock" 2>/dev/null
+    [ "$rc" -eq 0 ] || hub_ack "$id" false "$(printf '%s' "$out" | tail -c 250)" false
+  ) >/dev/null 2>&1 &
+  disown 2>/dev/null || true
+  hub_ack "$id" true "" false      # the agent has been started with your reply
+}
+
+cmd_deliver() {
+  [ -f "$CONF" ] && . "$CONF"
+  [ "${AGENT_CAL_REPLIES:-0}" = 1 ] || exit 0
+  command -v jq >/dev/null 2>&1 || exit 0
+  mkdir -p "$HOME_DIR"
+  local list row
+  list="$(hub_get /api/replies/pending 2>/dev/null)" || exit 0
+  [ -n "$list" ] && [ "$list" != "[]" ] || exit 0
+  while IFS= read -r row; do
+    [ -n "$row" ] && deliver_one "$row"
+  done < <(printf '%s' "$list" | jq -c '.[]' 2>/dev/null)
+}
+
+# What the background job runs every 15 seconds.
+cmd_tick() { ( cmd_codex_sync ) ; ( cmd_deliver ) ; }
+
+set_config_flag() {   # name value: rewrite one line of the config, keep mode 600
+  [ -f "$CONF" ] || { say "no config yet: run setup first"; exit 1; }
+  grep -v "^$1=" "$CONF" >"$CONF.tmp" 2>/dev/null || true
+  printf '%s=%s\n' "$1" "$2" >>"$CONF.tmp" && chmod 600 "$CONF.tmp" && mv "$CONF.tmp" "$CONF"
+}
+
+cmd_enable_replies() {
+  [ "${1:-}" = "--yes" ] && YES=1
+  say "Replies from your dashboard inbox will be sent to your agents on this Mac."
+  say "  - It resumes the agent's own session with your text (claude -p --resume / codex exec resume)."
+  say "  - Anyone who can sign in to your dashboard account can make your agents run a turn."
+  say "  - Agents keep your normal permission settings; no safety flags are bypassed."
+  ask "Turn replies on for this Mac?" n || { say "left off"; return; }
+  set_config_flag AGENT_CAL_REPLIES 1
+  install_codex_sync
+  say "  + replies on. Turn off any time: $INSTALLED disable-replies"
+}
+cmd_disable_replies() { set_config_flag AGENT_CAL_REPLIES 0; say "  - replies off for this Mac"; }
 
 # Cursor's before* hooks must answer; everything else stays silent.
 respond() {
@@ -389,6 +491,8 @@ save_config() {   # $1 url  $2 token
     printf 'AGENT_CAL_URL=%q\n' "$1"
     printf 'AGENT_CAL_TOKEN=%q\n' "$2"
     printf 'AGENT_CAL_SEND_PROMPT=%q\n' "${AGENT_CAL_SEND_PROMPT:-1}"
+    printf 'AGENT_CAL_SEND_OUTPUT=%q\n' "${AGENT_CAL_SEND_OUTPUT:-1}"
+    printf 'AGENT_CAL_REPLIES=%q\n' "${AGENT_CAL_REPLIES:-0}"
   } >"$CONF"
   chmod 600 "$CONF"
   say "  + saved $CONF"
@@ -455,6 +559,15 @@ cmd_setup() {
     strip_hooks "$CODEX_FILE" claude     # drop any earlier Codex hook entries of ours so events are not sent twice
   fi
   if [ $have_grok   = 1 ] && ask "Install Grok Build hooks into $GROK_FILE?" y; then merge_hooks "$GROK_FILE" claude grok "$GROK_EVENTS"; fi
+  # Replies are never switched on silently, not even with --yes: they let the dashboard start agent turns here.
+  if [ "$YES" != 1 ] && { [ $have_claude = 1 ] || [ $have_codex = 1 ]; }; then
+    say ""
+    say "Optional: answer your agents from the dashboard inbox. Your reply resumes the agent's session on this Mac,"
+    say "so anyone signed in to your dashboard account could make your agents run a turn."
+    if ask "Turn on inbox replies for this Mac?" n; then
+      set_config_flag AGENT_CAL_REPLIES 1; install_codex_sync; say "  + inbox replies on"
+    fi
+  fi
 
   say ""
   say "Done. Start a new agent session (existing ones keep their old hook config) and open $url"
@@ -485,6 +598,7 @@ cmd_status() {
     if [ -f "$f" ] && grep -q "$MARK" "$f"; then say "hooks:  installed in $f"; else say "hooks:  not installed in $f"; fi
   done
   if [ -f "$SYNC_PLIST" ]; then say "codex:  background sync installed ($SYNC_LABEL)"; else say "codex:  background sync not installed"; fi
+  say "replies: $([ "${AGENT_CAL_REPLIES:-0}" = 1 ] && echo "ON (inbox answers are sent to your agents)" || echo "off (enable with: $INSTALLED enable-replies)")"
   say "spool:  $([ -s "$SPOOL" ] && echo "$(wc -l <"$SPOOL" | tr -d ' ') queued events" || echo empty)"
   if curl -sS -f -m 4 -o /dev/null "${AGENT_CAL_URL:-$DEFAULT_URL}/healthz" 2>/dev/null; then say "server: reachable"; else say "server: NOT reachable"; fi
 }
@@ -503,6 +617,10 @@ case "${1:-}" in
   uninstall) shift; cmd_uninstall "$@" ;;
   status)    cmd_status ;;
   codex-sync) cmd_codex_sync ;;
+  deliver)   cmd_deliver ;;
+  tick)      cmd_tick ;;
+  enable-replies)  shift; cmd_enable_replies "$@" ;;
+  disable-replies) cmd_disable_replies ;;
   test)      cmd_test ;;
-  *) echo "usage: agent-cal.sh setup [--url URL --token TOKEN] | event <agent> | codex-sync | status | test | uninstall"; exit 2 ;;
+  *) echo "usage: agent-cal.sh setup [--url URL --token TOKEN] | event <agent> | codex-sync | enable-replies | disable-replies | status | test | uninstall"; exit 2 ;;
 esac

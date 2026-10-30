@@ -82,12 +82,34 @@ bin/agent-cal.sh setup             # install (backs up each config first)
 npm install
 npm start          # http://127.0.0.1:4577, data in ./data/pglite, no login
 npm run demo       # seed a sample day
-npm test           # 60 end-to-end checks (server, hooks, usage, auth, multi-user, installer)
+npm test           # 85 end-to-end checks (server, hooks, usage, auth, multi-user, installer)
 ```
 
 If `DATABASE_URL` is exported in your shell, `npm start` uses that database. Run `unset DATABASE_URL` first to stay local. The test suite unsets it for you.
 
 ---
+
+## Inbox: answer your agents from the dashboard
+
+When Claude Code or Codex stops, its **last message** (a question, or the end result) lands in the **Inbox** tab, redacted and clipped to 4000 characters. Threads where the agent asked something are flagged **asks**, and unread ones show on the tab and in the page title. Type a reply and it goes to the agent:
+
+1. The hub queues your reply.
+2. Your Mac (replies switched on, see below) claims it and resumes **that agent's own session** with it: `claude -p --resume <session> "<reply>"` or `codex exec resume <session> "<reply>"`, in the folder the session ran in.
+3. The agent's next message comes back into the same thread.
+
+Replies are **off by default** and never switched on silently, not even by `setup --yes`:
+
+```bash
+~/.agent-tracker/agent-cal.sh enable-replies    # explains the risk, asks, then turns it on
+~/.agent-tracker/agent-cal.sh disable-replies
+```
+
+What to know:
+- Anyone who can sign in to your dashboard account can make your agents run a turn, so keep your password private and leave replies off on machines you don't want that on.
+- The agent runs under your normal permission settings (no bypass flags are passed). Tools that need approval will ask or be denied, and you'll see that in the thread.
+- It resumes the session in the background. A terminal or desktop window already open on that session won't show the turn live, so reply when the agent is idle. Deliveries are logged in `~/.agent-tracker/deliveries.log`.
+- Cursor and Grok sessions can't be resumed from outside, so their threads are read-only. Set `AGENT_CAL_SEND_OUTPUT=0` in `~/.agent-tracker/config` to stop sending agent messages.
+- With several Macs on one account, enable replies on the one that runs the agents.
 
 ## How it works
 
@@ -98,7 +120,8 @@ If `DATABASE_URL` is exported in your shell, `npm start` uses that database. Run
 | Accounts and generated passwords/tokens | `server/users.mjs` |
 | Turn and approval tracking | `server/tracker.mjs`, `server/normalize.mjs` |
 | Postgres (Supabase) or PGlite locally | `server/db.mjs` |
-| Dashboard (timeline + calendar) | `web/index.html` |
+| Inbox: threads, replies, hand-off to your Mac | `server/inbox.mjs` |
+| Dashboard (timeline, calendar, inbox) | `web/index.html` |
 | Vercel entry | `api/index.mjs`, `vercel.json` |
 | Scripts | `scripts/deploy.sh`, `scripts/users.sh`, `scripts/demo.sh` |
 

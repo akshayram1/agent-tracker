@@ -1,0 +1,88 @@
+// The inbox: an agent's last message per turn, your replies, and the hand-off to your Mac.
+//
+// A reply is only a row here. It reaches the agent when a connected Mac (with replies switched on)
+// claims it through GET /api/replies/pending and resumes that agent's session with the text.
+import { basename } from 'node:path';
+
+const MAX_REPLY = 4000;
+const CLAIM_TTL_MS = 10 * 60_000;           // a claimed reply that was never acknowledged goes back to the queue
+const REPLY_AGENTS = new Set(['claude', 'codex']);   // the agents whose sessions can be resumed from outside
+
+const err = (status, message) => Object.assign(new Error(message), { status });
+
+export class Inbox {
+  constructor(db) { this.db = db; }
+
+  /** One row per conversation: latest message, unread count, whether the agent is waiting on a question. */
+  async threads(uid) {
+    const [last, counts] = await Promise.all([
+      this.db.query(
+        `SELECT DISTINCT ON (session_id) session_id, role, text, question, at FROM inbox
+          WHERE user_id = $1 ORDER BY session_id, at DESC, id DESC`, [uid]),
+      this.db.query(
+        `SELECT i.session_id, s.agent, s.cwd, COUNT(*) FILTER (WHERE i.role = 'agent' AND NOT i.read)::int AS unread
+           FROM inbox i LEFT JOIN sessions s ON s.id = i.session_id
+          WHERE i.user_id = $1 GROUP BY i.session_id, s.agent, s.cwd`, [uid]),
+    ]);
+    const meta = new Map(counts.map((r) => [r.session_id, r]));
+    const out = last.map((l) => {
+      const m = meta.get(l.session_id) || {};
+      const agent = m.agent || l.session_id.split(':')[1];
+      return {
+        session: l.session_id, agent, project: basename(m.cwd || '') || 'session', unread: m.unread || 0, lastAt: l.at,
+        preview: String(l.text || '').replace(/`{3}[\w+-]*/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 140),
+        lastRole: l.role, waiting: l.role === 'agent' && Boolean(l.question), canReply: REPLY_AGENTS.has(agent),
+      };
+    }).sort((x, y) => y.lastAt - x.lastAt).slice(0, 100);
+    return { unread: out.reduce((n, t) => n + t.unread, 0), threads: out };
+  }
+
+  async thread(uid, session, { markRead = true } = {}) {
+    if (markRead) await this.db.query("UPDATE inbox SET read = true WHERE user_id = $1 AND session_id = $2 AND role = 'agent' AND NOT read", [uid, session]);
+    const messages = await this.db.query(
+      `SELECT id, role, text, at, question, status, note FROM inbox
+        WHERE user_id = $1 AND session_id = $2 ORDER BY at, id LIMIT 200`, [uid, session]);
+    const [s] = await this.db.query('SELECT agent, cwd FROM sessions WHERE id = $1 AND user_id = $2', [session, uid]);
+    const agent = s?.agent || session.split(':')[1];
+    return { session, agent, project: basename(s?.cwd || '') || 'session', canReply: REPLY_AGENTS.has(agent), messages };
+  }
+
+  async reply(uid, session, text) {
+    const clean = String(text ?? '').replace(/\u0000/g, '').trim();
+    if (!clean) throw err(400, 'write a reply first');
+    if (clean.length > MAX_REPLY) throw err(400, `reply is too long (max ${MAX_REPLY} characters)`);
+    const [s] = await this.db.query('SELECT id, agent FROM sessions WHERE id = $1 AND user_id = $2', [session, uid]);
+    if (!s) throw err(404, 'no such conversation');
+    if (!REPLY_AGENTS.has(s.agent)) throw err(400, 'replies work for Claude Code and Codex sessions only');
+    const [row] = await this.db.query(
+      `INSERT INTO inbox (user_id, session_id, role, text, at, read, status) VALUES ($1, $2, 'user', $3, $4, true, 'pending')
+       RETURNING id, role, text, at, status`, [uid, session, clean, Date.now()]);
+    return row;
+  }
+
+  /** What a Mac should deliver next. Claiming marks the rows so two Macs never deliver the same reply. */
+  async claim(uid, limit = 3) {
+    const now = Date.now();
+    const rows = await this.db.query(
+      `UPDATE inbox SET status = 'delivering', claimed_at = $2
+        WHERE id IN (SELECT id FROM inbox WHERE user_id = $1 AND role = 'user'
+                       AND (status = 'pending' OR (status = 'delivering' AND claimed_at < $3))
+                     ORDER BY at, id LIMIT $4)
+        RETURNING id, session_id, text`, [uid, now, now - CLAIM_TTL_MS, limit]);
+    const out = [];
+    for (const r of rows) {
+      const [s] = await this.db.query('SELECT agent, cwd FROM sessions WHERE id = $1', [r.session_id]);
+      const parts = r.session_id.split(':');            // <user>:<agent>:<native id, which may itself contain ':'>
+      out.push({ id: r.id, agent: s?.agent || parts[1], session: parts.slice(2).join(':'), cwd: s?.cwd || '', text: r.text });
+    }
+    return out;
+  }
+
+  /** release: this Mac doesn't have that session, so put the reply back for another Mac to claim. */
+  async ack(uid, id, ok, note = '', release = false) {
+    const r = await this.db.query(
+      `UPDATE inbox SET status = $3, note = $4, claimed_at = NULL WHERE id = $1 AND user_id = $2 AND role = 'user' RETURNING id`,
+      [id, uid, release ? 'pending' : ok ? 'delivered' : 'failed', String(note).slice(0, 300)]);
+    if (!r.length) throw err(404, 'no such reply');
+  }
+}

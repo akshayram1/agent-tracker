@@ -73,6 +73,24 @@ const SCHEMA = `
   ALTER TABLE turns ADD COLUMN IF NOT EXISTS usage TEXT;
   ALTER TABLE turns ADD COLUMN IF NOT EXISTS tokens BIGINT NOT NULL DEFAULT 0;
   ALTER TABLE turns ADD COLUMN IF NOT EXISTS cost DOUBLE PRECISION NOT NULL DEFAULT 0;
+
+  -- inbox: what an agent said when it stopped (role 'agent') and what you answered (role 'user').
+  -- A reply is picked up by your Mac, which resumes the agent's session with it.
+  CREATE TABLE IF NOT EXISTS inbox (
+    id          BIGSERIAL PRIMARY KEY,
+    user_id     TEXT NOT NULL,
+    session_id  TEXT NOT NULL,                 -- "<user>:<agent>:<native session id>"
+    role        TEXT NOT NULL,                 -- agent | user
+    text        TEXT NOT NULL,
+    at          BIGINT NOT NULL,
+    question    BOOLEAN NOT NULL DEFAULT false,
+    read        BOOLEAN NOT NULL DEFAULT false,   -- agent messages: you have opened the thread
+    status      TEXT,                          -- user messages: pending | delivering | delivered | failed
+    note        TEXT,
+    claimed_at  BIGINT
+  );
+  CREATE INDEX IF NOT EXISTS inbox_thread ON inbox(user_id, session_id, at);
+  CREATE INDEX IF NOT EXISTS inbox_pending ON inbox(user_id, status);
 `;
 
 const INT8 = 20;

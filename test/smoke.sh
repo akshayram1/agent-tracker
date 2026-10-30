@@ -154,6 +154,74 @@ jq -cn --arg t "$TR" '{hook_event_name:"Stop",session_id:"u1",cwd:"/w/usage",tra
 sleep 2.5
 check "same totals again are not double-counted" "curl -s -u x:pw localhost:$PORT/api/usage | jq -e '.byAgent[] | select(.agent==\"claude\") | (.cost - 10.032 | fabs) < 0.0001' >/dev/null"
 
+echo "inbox + replies"
+api_post() { curl -s -u x:pw -X POST "localhost:$PORT$1" -H 'content-type: application/json' -d "$2"; }
+mkdir -p "$TMP/ibproj" "$TMP/bin" "$TMP/cproj/x"
+mk_transcript() {   # file text
+  jq -cn --arg t "$2" '{type:"assistant",message:{id:"m1",model:"claude-opus-5-5",content:[{type:"text",text:$t}],usage:{input_tokens:1,output_tokens:1}}}' >"$1"
+}
+mk_transcript "$TMP/t1.jsonl" $'Which database should I use? Postgres or SQLite?\nI saw token=SECRET777 in the env.'
+jq -cn --arg t "$TMP/t1.jsonl" '{hook_event_name:"Stop",session_id:"ib1",cwd:"/w/inbox",transcript_path:$t}' | "$A" event claude
+mk_transcript "$TMP/t2.jsonl" "All done. I deployed the change."
+jq -cn --arg t "$TMP/t2.jsonl" --arg c "$TMP/ibproj" '{hook_event_name:"Stop",session_id:"ib2",cwd:$c,transcript_path:$t}' | "$A" event claude
+mk_transcript "$TMP/t3.jsonl" "Finished the refactor."
+jq -cn --arg t "$TMP/t3.jsonl" '{hook_event_name:"Stop",session_id:"ib3",cwd:"/w/nowhere",transcript_path:$t}' | "$A" event claude
+sleep 3
+IB="$(curl -s -u x:pw localhost:$PORT/api/inbox)"
+check "agent's last message lands in the inbox"   "echo '$IB' | jq -e '.threads | map(select(.session==\"owner:claude:ib1\")) | length == 1' >/dev/null"
+check "a trailing question is flagged as waiting" "echo '$IB' | jq -e '.threads[] | select(.session==\"owner:claude:ib1\") | .waiting and .unread == 1 and .canReply' >/dev/null"
+check "a plain result is not flagged"             "echo '$IB' | jq -e '.threads[] | select(.session==\"owner:claude:ib2\") | .waiting == false' >/dev/null"
+TH="$(curl -s -u x:pw "localhost:$PORT/api/inbox/thread?session=owner:claude:ib1")"
+check "thread keeps newlines in the agent message" "echo '$TH' | jq -e '.messages[0].text | contains(\"\\n\")' >/dev/null"
+check "secrets are redacted in agent messages"    "! echo '$TH' | grep -q SECRET777"
+check "opening a thread marks it read"            "curl -s -u x:pw localhost:$PORT/api/inbox | jq -e '.threads[] | select(.session==\"owner:claude:ib1\") | .unread == 0' >/dev/null"
+check "empty reply is rejected"                   "[ \$(curl -s -o /dev/null -w '%{http_code}' -u x:pw -X POST localhost:$PORT/api/inbox/reply -H 'content-type: application/json' -d '{\"session\":\"owner:claude:ib1\",\"text\":\"  \"}') = 400 ]"
+check "reply to a Cursor session is rejected"     "[ \$(curl -s -o /dev/null -w '%{http_code}' -u x:pw -X POST localhost:$PORT/api/inbox/reply -H 'content-type: application/json' -d '{\"session\":\"owner:cursor:c\",\"text\":\"hi\"}') = 400 ]"
+check "reply without json content type -> 415"    "[ \$(curl -s -o /dev/null -w '%{http_code}' -u x:pw -X POST localhost:$PORT/api/inbox/reply -d 'x=1') = 415 ]"
+
+# the hub hands a reply to a Mac exactly once
+api_post /api/inbox/reply '{"session":"owner:claude:ib1","text":"Use Postgres."}' >/dev/null
+P1="$(curl -s -H 'authorization: Bearer tok' localhost:$PORT/api/replies/pending)"
+check "Mac receives the reply with agent, native session and cwd" "echo '$P1' | jq -e 'length == 1 and .[0].agent == \"claude\" and .[0].session == \"ib1\" and .[0].cwd == \"/w/inbox\" and .[0].text == \"Use Postgres.\"' >/dev/null"
+check "a claimed reply is not handed out twice"   "[ \"\$(curl -s -H 'authorization: Bearer tok' localhost:$PORT/api/replies/pending)\" = '[]' ]"
+RID="$(echo "$P1" | jq -r '.[0].id')"
+curl -s -o /dev/null -X POST localhost:$PORT/api/replies/ack -H 'authorization: Bearer tok' -H 'content-type: application/json' -d "{\"id\":$RID,\"ok\":true}"
+check "ack marks the reply delivered"             "curl -s -u x:pw 'localhost:$PORT/api/inbox/thread?session=owner:claude:ib1&read=0' | jq -e '[.messages[] | select(.role==\"user\")][0].status == \"delivered\"' >/dev/null"
+check "pending endpoint needs the Bearer token"   "[ \$(code localhost:$PORT/api/replies/pending) = 401 ]"
+
+# the Mac side: fake claude/codex record how they were called
+for a in claude codex; do
+  cat >"$TMP/bin/$a" <<EOF
+#!/bin/bash
+printf '%s|%s\n' "\$PWD" "\$*" >>"$TMP/$a.calls"
+[ "\${FAKE_RC:-0}" = 0 ] || { echo "boom: fake failure" >&2; exit "\$FAKE_RC"; }
+EOF
+  chmod +x "$TMP/bin/$a"
+done
+export AGENT_CAL_DELIVER_PATH="$TMP/bin:$PATH" AGENT_CAL_CLAUDE_PROJECTS="$TMP/cproj"
+touch "$TMP/cproj/x/ib2.jsonl"
+api_post /api/inbox/reply '{"session":"owner:claude:ib2","text":"hello agent"}' >/dev/null
+"$A" deliver; sleep 1.5
+check "replies are OFF by default: nothing delivered" "[ ! -e '$TMP/claude.calls' ]"
+"$A" enable-replies --yes >/dev/null
+check "enable-replies turns the flag on"          "grep -q 'AGENT_CAL_REPLIES=1' '$TMP/home/config'"
+"$A" deliver; sleep 2
+check "claude is resumed in the session's folder with the reply" "grep -q -F \"$TMP/ibproj|-p --resume ib2 [Reply from your Agent Tracker inbox] hello agent\" '$TMP/claude.calls'"
+check "the reply shows as delivered"              "curl -s -u x:pw 'localhost:$PORT/api/inbox/thread?session=owner:claude:ib2&read=0' | jq -e '[.messages[]|select(.role==\"user\")][0].status == \"delivered\"' >/dev/null"
+check "delivery is logged locally"                "grep -q 'hello agent' '$TMP/home/deliveries.log'"
+api_post /api/inbox/reply '{"session":"owner:claude:ib2","text":"this one fails"}' >/dev/null
+FAKE_RC=1 "$A" deliver; sleep 2
+check "a failing agent run is reported with its error" "curl -s -u x:pw 'localhost:$PORT/api/inbox/thread?session=owner:claude:ib2&read=0' | jq -e '[.messages[]|select(.role==\"user\")] | last | .status == \"failed\" and (.note | contains(\"boom\"))' >/dev/null"
+api_post /api/inbox/reply '{"session":"owner:claude:ib3","text":"not on this mac"}' >/dev/null
+"$A" deliver; sleep 1.5
+check "a session that is not on this Mac is released, not failed" "curl -s -u x:pw 'localhost:$PORT/api/inbox/thread?session=owner:claude:ib3&read=0' | jq -e '[.messages[]|select(.role==\"user\")][0].status == \"pending\"' >/dev/null"
+api_post /api/inbox/reply "{\"session\":\"owner:codex:$UUID\",\"text\":\"codex reply\"}" >/dev/null
+AGENT_CAL_CODEX_SESSIONS="$TMP/rollouts" "$A" deliver; sleep 2
+check "codex is resumed by session id"            "grep -q -F \"|exec resume $UUID [Reply from your Agent Tracker inbox] codex reply\" '$TMP/codex.calls'"
+"$A" disable-replies >/dev/null
+check "disable-replies turns it off"              "grep -q 'AGENT_CAL_REPLIES=0' '$TMP/home/config'"
+unset AGENT_CAL_DELIVER_PATH AGENT_CAL_CLAUDE_PROJECTS
+
 echo "multi-user"
 ADD="$(curl -s -u x:pw -X POST localhost:$PORT/api/users -H 'content-type: application/json' -d '{"name":"Investor Demo"}')"
 NPW="$(echo "$ADD" | jq -r .password)"; NID="$(echo "$ADD" | jq -r .user.id)"
@@ -169,6 +237,9 @@ curl -s -o /dev/null -X POST localhost:$PORT/events -H "authorization: Bearer $T
 check "user's token records to their account" "curl -s -b '$J2' localhost:$PORT/api/sessions | jq -e 'length == 1 and .[0].agent == \"codex\"' >/dev/null"
 check "owner cannot see the user's sessions"  "! curl -s -u x:pw localhost:$PORT/api/sessions | jq -e 'map(select(.id | endswith(\":codex:inv1\"))) | length > 0' >/dev/null"
 check "user cannot see the owner's sessions"  "! curl -s -b '$J2' localhost:$PORT/api/sessions | jq -e 'map(select(.agent == \"claude\")) | length > 0' >/dev/null"
+check "user cannot read the owner's inbox"        "[ \"\$(curl -s -b '$J2' localhost:$PORT/api/inbox | jq -c '.threads')\" = '[]' ]"
+check "user cannot reply into the owner's thread"  "[ \$(curl -s -o /dev/null -w '%{http_code}' -b '$J2' -X POST localhost:$PORT/api/inbox/reply -H 'content-type: application/json' -d '{\"session\":\"owner:claude:ib1\",\"text\":\"x\"}') = 404 ]"
+check "user's token cannot claim the owner's replies" "[ \"\$(curl -s -H 'authorization: Bearer $TOK2' localhost:$PORT/api/replies/pending)\" = '[]' ]"
 curl -s -o /dev/null -u x:pw -X DELETE "localhost:$PORT/api/users/$NID" -H 'content-type: application/json'
 check "removed user's cookie stops working"  "[ \$(code -b '$J2' localhost:$PORT/api/sessions) = 401 ]"
 check "removed user's token stops working"   "[ \$(code -X POST localhost:$PORT/events -H 'authorization: Bearer $TOK2' -d '{}') = 401 ]"

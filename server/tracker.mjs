@@ -15,6 +15,9 @@ const clip = (s, n) => String(s ?? '').replace(/\s+/g, ' ').trim().slice(0, n);
 const parseList = (j) => { try { const v = JSON.parse(j || '[]'); return Array.isArray(v) ? v : []; } catch { return []; } };
 const parseObj = (j) => { try { const v = JSON.parse(j || '{}'); return v && typeof v === 'object' ? v : {}; } catch { return {}; } };
 
+/** An agent that stopped on a question is waiting for you: look at its last few lines. */
+export const looksLikeQuestion = (t) => /\?/.test(String(t).slice(-500));
+
 export function label(agent) {
   return { claude: 'Claude', cursor: 'Cursor', codex: 'Codex', grok: 'Grok' }[agent] || agent;
 }
@@ -102,10 +105,23 @@ export class Tracker {
           if (turn) await touch(summary, 0);
           state = 'idle';
           break;
-        case 'done':
+        case 'done': {
           await close();
           state = 'idle'; summary = text || summary;
+          const final = String(p.final ?? '').trim().slice(0, 4000);
+          if (final) {
+            // the same stop can be reported twice (hook + log sync): keep one copy
+            const [dup] = await q(
+              `SELECT id FROM inbox WHERE session_id = $1 AND role = 'agent' AND text = $2 AND at > $3 LIMIT 1`,
+              [id, final, ts - 10 * 60_000]);
+            if (!dup) {
+              await q(`INSERT INTO inbox (user_id, session_id, role, text, at, question) VALUES ($1, $2, 'agent', $3, $4, $5)`,
+                [uid, id, final, ts, looksLikeQuestion(final)]);
+              await q('DELETE FROM inbox WHERE user_id = $1 AND at < $2', [uid, ts - 30 * 86400_000]);
+            }
+          }
           break;
+        }
         case 'end':
           await close();
           state = 'ended'; endedAt = ts;
