@@ -127,6 +127,7 @@ Click the **Needs approval** tile to open a popup listing every agent that is bl
 - If you don't answer in time, the hook prints nothing and Claude Code asks you in its own window exactly as before. Claude's deny rules still win: an Approve here never overrides them.
 - Needs replies on (same switch as the inbox). Turn just this off with `AGENT_CAL_APPROVE=off`; change the wait with `AGENT_CAL_APPROVE_WAIT=<seconds>` (max 80). The agent's own prompt may only appear after the hook has waited, so keep the wait short if you mostly answer at the keyboard.
 - Codex, Cursor and Grok approvals are listed but read-only: answer them in the agent's window.
+- Only **interactive** Claude Code sessions ask for permission through this hook. A headless run (`claude -p`, which is what "Send in background" uses) never fires `PermissionRequest`: a tool that needs permission is simply refused there, and nothing reaches the popup.
 - Settings in `~/.agent-tracker/config` can be overridden for one run with an environment variable, e.g. `AGENT_CAL_LIVE=off`.
 
 ## How it works
