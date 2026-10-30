@@ -91,6 +91,8 @@ const SCHEMA = `
   );
   CREATE INDEX IF NOT EXISTS inbox_thread ON inbox(user_id, session_id, at);
   CREATE INDEX IF NOT EXISTS inbox_pending ON inbox(user_id, status);
+  -- a Stop hook sits waiting for a reply to this session until this time; the background delivery leaves such replies alone
+  ALTER TABLE sessions ADD COLUMN IF NOT EXISTS live_until BIGINT;
 `;
 
 const INT8 = 20;

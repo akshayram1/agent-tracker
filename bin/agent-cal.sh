@@ -49,6 +49,7 @@ JQ_REDUCE='
     detail: ((.tool_input.command // .toolInput.command // .command // .tool_input.file_path // .toolInput.file_path // .tool_input.path // .toolInput.path // .file_path // .tool_input.url // "") | txt(140)),
     message: (.message | txt(200)),
     prompt: (if $prompt == "1" then (.prompt | txt(100)) else "" end),
+    ask: (if $prompt == "1" and $output == "1" then (.prompt | keep(4000)) else "" end),
     ts: (($now | tonumber) * 1000)
   }'
 
@@ -87,7 +88,7 @@ cmd_event() {
 
   local payload
   payload="$(printf '%s' "$input" | jq -c --arg agent "$agent" --arg now "$(date +%s)" \
-    --arg prompt "${AGENT_CAL_SEND_PROMPT:-1}" "$JQ_DEFS $JQ_REDUCE" 2>/dev/null)" || exit 0
+    --arg prompt "${AGENT_CAL_SEND_PROMPT:-1}" --arg output "${AGENT_CAL_SEND_OUTPUT:-1}" "$JQ_DEFS $JQ_REDUCE" 2>/dev/null)" || exit 0
   [ -n "$payload" ] || exit 0
 
   local hook session lower
@@ -145,6 +146,10 @@ cmd_event() {
     else mkdir -p "$HOME_DIR" 2>/dev/null; printf '%s\n' "$payload" >>"$SPOOL"; fi
   ) >/dev/null 2>&1 &
   disown 2>/dev/null || true
+
+  if [ "$agent:$lower" = claude:stop ]; then
+    live_reply claude "$(printf '%s' "$payload" | jq -r '.session')" "$final" && exit 0
+  fi
 
   respond "$agent" "$lower"
   exit 0
@@ -223,7 +228,8 @@ CODEX_SYNC='
     | if $ts == null then .
       elif $l.type == "session_meta" then .ev = [$b + {hook: "SessionStart"}]
       elif $l.type == "event_msg" and $l.payload.type == "user_message" then
-        .ev = [$b + {hook: "UserPromptSubmit", prompt: (if $prompt == "1" then ($l.payload.message | txt(100)) else "" end)}]
+        .ev = [$b + {hook: "UserPromptSubmit", prompt: (if $prompt == "1" then ($l.payload.message | txt(100)) else "" end)}
+                 + (if $prompt == "1" and $output == "1" then {ask: ($l.payload.message | keep(4000))} else {} end)]
       elif $l.type == "response_item" and $l.payload.type == "function_call" then
         .ev = [$b + {hook: "PreToolUse", tool: ($l.payload.name | tostring | .[0:40]),
                      detail: ((try ($l.payload.arguments | fromjson) catch {}) | (.title? // .cmd? // .command? // "") | txt(140))}]
@@ -361,7 +367,7 @@ deliver_one() {   # one queued reply as a JSON object
   printf '%s\t%s\t%s\t%s\n' "$(date '+%F %T')" "$agent" "$sid" "$(printf '%s' "$text" | tr '\n' ' ' | cut -c1-70)" >>"$HOME_DIR/deliveries.log"
   (
     [ -d "$cwd" ] && cd "$cwd" || cd "$HOME"
-    export PATH="$DELIVER_PATH"
+    export PATH="$DELIVER_PATH" AGENT_CAL_HEADLESS=1
     case "$agent" in
       claude) out="$(claude -p --resume "$sid" "$prompt" </dev/null 2>&1)"; rc=$? ;;
       codex)  out="$(codex exec resume "$sid" "$prompt" </dev/null 2>&1)"; rc=$? ;;
@@ -408,6 +414,39 @@ cmd_enable_replies() {
 }
 cmd_disable_replies() { set_config_flag AGENT_CAL_REPLIES 0; say "  - replies off for this Mac"; }
 
+
+# Live reply: when the agent stops on a question, wait a little for your answer and hand it to the agent *inside its own
+# window* as the next instruction (the Stop hook's {"decision":"block","reason":...} makes Claude carry on with it).
+#   AGENT_CAL_LIVE=question|always|off   (default question: only when the last message asks something)
+#   AGENT_CAL_LIVE_WAIT=<seconds>        (default 45, at most 80; the Stop hook timeout is 90)
+# A reply that arrives later is picked up by the background delivery instead (see deliver).
+live_reply() {   # agent native-session final-text; prints the decision JSON and returns 0 if a reply arrived
+  [ "${AGENT_CAL_REPLIES:-0}" = 1 ] || return 1
+  [ -z "${AGENT_CAL_HEADLESS:-}" ] || return 1          # the background delivery runs the agent headless: don't wait there
+  local mode="${AGENT_CAL_LIVE:-question}" wait="${AGENT_CAL_LIVE_WAIT:-45}"
+  [ "$mode" != off ] || return 1
+  if [ "$mode" != always ]; then printf '%s' "$3" | tail -c 500 | grep -q '?' || return 1; fi
+  case "$wait" in ''|*[!0-9]*) wait=45 ;; esac
+  [ "$wait" -le 80 ] || wait=80
+  local end=$(( $(date +%s) + wait )) r id text sess
+  sess="$(jq -rn --arg s "$2" '$s | @uri')"
+  while [ "$(date +%s)" -lt "$end" ]; do
+    if r="$(hub_get "/api/replies/live?agent=$1&session=$sess" 2>/dev/null)"; then
+      id="$(jq -r '.id // empty' <<<"$r" 2>/dev/null)"
+      if [ -n "$id" ]; then
+        text="$(jq -r '.text' <<<"$r")"
+        hub_ack "$id" true "" false
+        mkdir -p "$HOME_DIR"
+        printf '%s\t%s\t%s\tlive: %s\n' "$(date '+%F %T')" "$1" "$2" "$(printf '%s' "$text" | tr '\n' ' ' | cut -c1-70)" >>"$HOME_DIR/deliveries.log"
+        jq -cn --arg t "[Reply from your Agent Tracker inbox] $text" '{decision: "block", reason: $t}'
+        return 0
+      fi
+    fi
+    sleep 2
+  done
+  return 1
+}
+
 # Cursor's before* hooks must answer; everything else stays silent.
 respond() {
   if [ "$1" = "cursor" ]; then
@@ -436,12 +475,13 @@ merge_hooks() {
   if [ -f "$file" ]; then cur="$(cat "$file")"; else cur='{}'; fi
   printf '%s' "$cur" | jq -e . >/dev/null 2>&1 || { say "  ! $file is not valid JSON, skipping"; return 1; }
   if [ "$style" = claude ]; then
-    out="$(printf '%s' "$cur" | jq --arg cmd "$cmd" --arg mark "$MARK" --arg evs "$events" '
+    # Claude Code's Stop hook can wait up to 80s for an inbox reply, so it gets a 90s timeout (others use the default)
+    out="$(printf '%s' "$cur" | jq --arg cmd "$cmd" --arg mark "$MARK" --arg evs "$events" --arg agent "$agent" '
       .hooks //= {} |
       reduce ($evs | split(" "))[] as $e (.;
         .hooks[$e] = ((.hooks[$e] // [])
           | map(select(((.hooks // []) | any((.command // "") | contains($mark))) | not))
-          + [{hooks: [{type: "command", command: $cmd}]}]))')"
+          + [{hooks: [{type: "command", command: $cmd} + (if $e == "Stop" and $agent == "claude" then {timeout: 90} else {} end)]}]))')"
   else
     out="$(printf '%s' "$cur" | jq --arg cmd "$cmd" --arg mark "$MARK" --arg evs "$events" '
       .version //= 1 | .hooks //= {} |
@@ -501,6 +541,8 @@ save_config() {   # $1 url  $2 token
     printf 'AGENT_CAL_SEND_PROMPT=%q\n' "${AGENT_CAL_SEND_PROMPT:-1}"
     printf 'AGENT_CAL_SEND_OUTPUT=%q\n' "${AGENT_CAL_SEND_OUTPUT:-1}"
     printf 'AGENT_CAL_REPLIES=%q\n' "${AGENT_CAL_REPLIES:-0}"
+    printf 'AGENT_CAL_LIVE=%q\n' "${AGENT_CAL_LIVE:-question}"
+    printf 'AGENT_CAL_LIVE_WAIT=%q\n' "${AGENT_CAL_LIVE_WAIT:-45}"
   } >"$CONF"
   chmod 600 "$CONF"
   say "  + saved $CONF"

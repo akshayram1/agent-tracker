@@ -754,6 +754,7 @@ function renderInboxList() {
 }
 
 function statusLine(m) {
+  if (m.status === 'sent') return `<span class="meta">${fmtTime(m.at)} · you, in the agent window</span>`;
   if (m.status === 'delivered') return '<span class="meta">Sent to the agent ✓</span>';
   if (m.status === 'failed') return `<span class="meta fail">Couldn't deliver: ${esc(m.note || 'unknown error')}</span>`;
   if (m.status === 'delivering') return '<span class="meta">Sending to the agent…</span>';

@@ -215,6 +215,12 @@ export function createApp() {
         if (!who) return send(res, 401, { error: 'bad token' });
         return send(res, 200, await inbox.claim(who.id));
       }
+      if (path === '/api/replies/live' && req.method === 'GET') {
+        const who = await tokenUser(req, users);
+        if (!who) return send(res, 401, { error: 'bad token' });
+        const agent = url.searchParams.get('agent') || '', native = url.searchParams.get('session') || '';
+        return send(res, 200, await inbox.liveClaim(who.id, `${who.id}:${agent}:${native}`));
+      }
       if (path === '/api/replies/ack' && req.method === 'POST') {
         const who = await tokenUser(req, users);
         if (!who) return send(res, 401, { error: 'bad token' });

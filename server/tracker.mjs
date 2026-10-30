@@ -11,6 +11,8 @@ const RAW_KEEP = 2000;
 
 const AGENTS = new Set(['claude', 'cursor', 'codex', 'grok']);
 
+/** Prefix the inbox puts on a reply it hands to an agent (see agent-cal.sh deliver / live_reply). */
+export const REPLY_PREFIX = '[Reply from your Agent Tracker inbox] ';
 const clip = (s, n) => String(s ?? '').replace(/\s+/g, ' ').trim().slice(0, n);
 const parseList = (j) => { try { const v = JSON.parse(j || '[]'); return Array.isArray(v) ? v : []; } catch { return []; } };
 const parseObj = (j) => { try { const v = JSON.parse(j || '{}'); return v && typeof v === 'object' ? v : {}; } catch { return {}; } };
@@ -76,12 +78,26 @@ export class Tracker {
         case 'start':
           state = 'idle'; endedAt = null;
           break;
-        case 'prompt':
+        case 'prompt': {
+          // what you typed in the agent's own window becomes your side of the inbox thread. A prompt that the
+          // inbox itself delivered carries a prefix and is already in the thread as your reply.
+          const ask = String(p.ask ?? '').trim().slice(0, 4000);
+          if (ask && !ask.startsWith(REPLY_PREFIX)) {
+            const [dup] = await q(
+              `SELECT id FROM inbox WHERE session_id = $1 AND role = 'user' AND text = $2 AND at > $3 LIMIT 1`,
+              [id, ask, ts - 10 * 60_000]);
+            if (!dup) {
+              await q(`INSERT INTO inbox (user_id, session_id, role, text, at, read, status) VALUES ($1, $2, 'user', $3, $4, true, 'sent')`,
+                [uid, id, ask, ts]);
+              await q('DELETE FROM inbox WHERE user_id = $1 AND at < $2', [uid, ts - 30 * 86400_000]);
+            }
+          }
           prompt = text; endedAt = null;
           await close();                         // a new prompt supersedes an unfinished turn
           await ensureTurn();
           state = 'running'; summary = text;
           break;
+        }
         case 'working':
           await ensureTurn();
           await touch(text || summary, 1);

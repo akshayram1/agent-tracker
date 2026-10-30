@@ -5,6 +5,7 @@
 import { basename } from 'node:path';
 
 const MAX_REPLY = 4000;
+const LIVE_MS = 8_000;                      // how long one live poll keeps the background delivery away
 const CLAIM_TTL_MS = 10 * 60_000;           // a claimed reply that was never acknowledged goes back to the queue
 const REPLY_AGENTS = new Set(['claude', 'codex']);   // the agents whose sessions can be resumed from outside
 
@@ -65,9 +66,10 @@ export class Inbox {
     const now = Date.now();
     const rows = await this.db.query(
       `UPDATE inbox SET status = 'delivering', claimed_at = $2
-        WHERE id IN (SELECT id FROM inbox WHERE user_id = $1 AND role = 'user'
-                       AND (status = 'pending' OR (status = 'delivering' AND claimed_at < $3))
-                     ORDER BY at, id LIMIT $4)
+        WHERE id IN (SELECT i.id FROM inbox i WHERE i.user_id = $1 AND i.role = 'user'
+                       AND (i.status = 'pending' OR (i.status = 'delivering' AND i.claimed_at < $3))
+                       AND NOT EXISTS (SELECT 1 FROM sessions s WHERE s.id = i.session_id AND s.live_until > $2)
+                     ORDER BY i.at, i.id LIMIT $4)
         RETURNING id, session_id, text`, [uid, now, now - CLAIM_TTL_MS, limit]);
     const out = [];
     for (const r of rows) {
@@ -76,6 +78,22 @@ export class Inbox {
       out.push({ id: r.id, agent: s?.agent || parts[1], session: parts.slice(2).join(':'), cwd: s?.cwd || '', text: r.text });
     }
     return out;
+  }
+
+  /**
+   * Called by a Stop hook that is waiting inside the agent's own window. It marks the session "live" for a few
+   * seconds (so the background delivery keeps its hands off) and hands over the oldest pending reply, if any.
+   */
+  async liveClaim(uid, session) {
+    const now = Date.now();
+    await this.db.query('UPDATE sessions SET live_until = $3 WHERE id = $1 AND user_id = $2', [session, uid, now + LIVE_MS]);
+    const [row] = await this.db.query(
+      `UPDATE inbox SET status = 'delivering', claimed_at = $3
+        WHERE id = (SELECT id FROM inbox WHERE user_id = $1 AND session_id = $2 AND role = 'user'
+                       AND (status = 'pending' OR (status = 'delivering' AND claimed_at < $4))
+                     ORDER BY at, id LIMIT 1)
+        RETURNING id, text`, [uid, session, now, now - CLAIM_TTL_MS]);
+    return row || {};
   }
 
   /** release: this Mac doesn't have that session, so put the reply back for another Mac to claim. */

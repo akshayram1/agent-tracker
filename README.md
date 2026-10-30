@@ -82,7 +82,7 @@ bin/agent-cal.sh setup             # install (backs up each config first)
 npm install
 npm start          # http://127.0.0.1:4577, data in ./data/pglite, no login
 npm run demo       # seed a sample day
-npm test           # 85 end-to-end checks (server, hooks, usage, auth, multi-user, installer)
+npm test           # 105 end-to-end checks (server, hooks, usage, auth, multi-user, installer)
 ```
 
 If `DATABASE_URL` is exported in your shell, `npm start` uses that database. Run `unset DATABASE_URL` first to stay local. The test suite unsets it for you.
@@ -96,6 +96,10 @@ When Claude Code or Codex stops, its **last message** (a question, or the end re
 1. The hub queues your reply.
 2. Your Mac (replies switched on, see below) claims it and resumes **that agent's own session** with it: `claude -p --resume <session> "<reply>"` or `codex exec resume <session> "<reply>"`, in the folder the session ran in.
 3. The agent's next message comes back into the same thread.
+
+The thread shows **both sides**: what the agent said, what you typed in the agent's own window (marked "you, in the agent window"), and what you answered from the inbox.
+
+**Live reply (Claude Code).** When an agent stops on a question, its Stop hook waits up to 45 s for your answer. If you reply in that time, the answer is handed to the agent *inside its own window* as its next instruction, so the same chat carries on. A reply that comes later is delivered by the background resume described above. Tune it in `~/.agent-tracker/config`: `AGENT_CAL_LIVE=question|always|off` (default `question`) and `AGENT_CAL_LIVE_WAIT=<seconds>` (max 80). While it waits, that turn shows as still finishing; press Esc to stop waiting.
 
 Replies are **off by default** and never switched on silently, not even by `setup --yes`:
 

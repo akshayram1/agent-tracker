@@ -24,6 +24,7 @@ A="$AGENT_CAL_HOME/agent-cal.sh"
 
 echo "setup"
 check "claude hook installed"        "grep -q agent-cal.sh '$TMP/claude.json'"
+check "Claude's Stop hook gets a 90s timeout (it may wait for a reply)" "jq -e '[.hooks.Stop[].hooks[] | select(.command | contains(\"agent-cal.sh\")) | .timeout] | any(. == 90)' '$TMP/claude.json' >/dev/null"
 check "grok hooks file created under GROK_HOME" "jq -e '.hooks.PreToolUse[0].hooks[0].command | endswith(\"event grok\")' '$TMP/grok/hooks/agent-tracker.json' >/dev/null"
 check "codex is tracked by log sync, not hooks" "[ ! -s '$TMP/codex.json' ] || ! grep -q agent-cal.sh '$TMP/codex.json'"
 check "existing hook kept"           "jq -e '.hooks.Stop[0].hooks[0].command == \"keep-me\"' '$TMP/claude.json' >/dev/null"
@@ -223,6 +224,56 @@ check "codex is resumed by session id"            "grep -q -F \"|exec resume $UU
 "$A" disable-replies >/dev/null
 check "disable-replies turns it off"              "grep -q 'AGENT_CAL_REPLIES=0' '$TMP/home/config'"
 unset AGENT_CAL_DELIVER_PATH AGENT_CAL_CLAUDE_PROJECTS
+
+echo "live reply (inside the agent's own window)"
+"$A" enable-replies --yes >/dev/null
+post_ev() { curl -s -o /dev/null -X POST "localhost:$PORT/events" -H 'authorization: Bearer tok' -H 'content-type: application/json' -d "$1"; }
+export AGENT_CAL_DELIVER_PATH="$TMP/bin:$PATH" AGENT_CAL_CLAUDE_PROJECTS="$TMP/cproj"
+: >"$TMP/claude.calls"
+( echo '{"hook_event_name":"Stop","session_id":"lv1","cwd":"/w/lv","last_assistant_message":"Shall I continue?"}' | AGENT_CAL_LIVE_WAIT=25 "$A" event claude >"$TMP/live1.out" ) &
+LP=$!
+sleep 3
+api_post /api/inbox/reply '{"session":"owner:claude:lv1","text":"yes, continue please"}' >/dev/null
+wait $LP
+"$A" deliver; sleep 1.5
+check "a reply sent while the hook waits comes back as a Stop 'block' decision" "jq -e '.decision == \"block\" and (.reason | contains(\"[Reply from your Agent Tracker inbox] yes, continue please\"))' '$TMP/live1.out' >/dev/null"
+check "that reply shows as delivered"             "curl -s -u x:pw 'localhost:$PORT/api/inbox/thread?session=owner:claude:lv1&read=0' | jq -e '[.messages[]|select(.role==\"user\")][0].status == \"delivered\"' >/dev/null"
+check "the background delivery did not also run it" "! grep -q 'yes, continue' '$TMP/claude.calls'"
+check "the live delivery is logged"               "grep -q 'live: yes, continue' '$TMP/home/deliveries.log'"
+
+t0=$(date +%s); out="$(echo '{"hook_event_name":"Stop","session_id":"lv3","cwd":"/w/lv","last_assistant_message":"All done."}' | AGENT_CAL_LIVE_WAIT=25 "$A" event claude)"; dt=$(( $(date +%s) - t0 ))
+check "a result that is not a question does not wait" "[ -z \"\$out\" ] && [ $dt -le 4 ]"
+t0=$(date +%s); out="$(echo '{"hook_event_name":"Stop","session_id":"lv4","cwd":"/w/lv","last_assistant_message":"Shall I go on?"}' | AGENT_CAL_HEADLESS=1 AGENT_CAL_LIVE_WAIT=25 "$A" event claude)"; dt=$(( $(date +%s) - t0 ))
+check "the headless background run never waits"    "[ -z \"\$out\" ] && [ $dt -le 4 ]"
+
+# while a Stop hook is polling, the background delivery must leave that session's replies alone
+post_ev '{"agent":"claude","hook":"Stop","session":"lv2","cwd":"/w/lv2","final":"Which one?"}'
+curl -s -H 'authorization: Bearer tok' "localhost:$PORT/api/replies/live?agent=claude&session=lv2" >/dev/null
+api_post /api/inbox/reply '{"session":"owner:claude:lv2","text":"take the second"}' >/dev/null
+touch "$TMP/cproj/x/lv2.jsonl"
+"$A" deliver; sleep 1.5
+check "background delivery skips a session with a waiting hook" "! grep -q 'take the second' '$TMP/claude.calls'"
+check "the reply is still waiting for the hook"    "curl -s -u x:pw 'localhost:$PORT/api/inbox/thread?session=owner:claude:lv2&read=0' | jq -e '[.messages[]|select(.role==\"user\")][0].status == \"pending\"' >/dev/null"
+check "the hook's next poll receives it"           "curl -s -H 'authorization: Bearer tok' 'localhost:$PORT/api/replies/live?agent=claude&session=lv2' | jq -e '.text == \"take the second\"' >/dev/null"
+check "live endpoint needs the Bearer token"       "[ \$(code 'localhost:$PORT/api/replies/live?agent=claude&session=lv2') = 401 ]"
+
+"$A" disable-replies >/dev/null
+t0=$(date +%s); out="$(echo '{"hook_event_name":"Stop","session_id":"lv5","cwd":"/w/lv","last_assistant_message":"Shall I go on?"}' | AGENT_CAL_LIVE_WAIT=25 "$A" event claude)"; dt=$(( $(date +%s) - t0 ))
+check "with replies off the Stop hook never waits" "[ -z \"\$out\" ] && [ $dt -le 4 ]"
+unset AGENT_CAL_DELIVER_PATH AGENT_CAL_CLAUDE_PROJECTS
+
+echo "your own prompts in the thread"
+jq -cn '{hook_event_name:"UserPromptSubmit",session_id:"ps1",cwd:"/w/ps",prompt:"please refactor the parser\nand keep token=SECRET555 out of logs"}' | "$A" event claude
+jq -cn '{hook_event_name:"UserPromptSubmit",session_id:"ps1",cwd:"/w/ps",prompt:"[Reply from your Agent Tracker inbox] answer sent from the inbox"}' | "$A" event claude
+sleep 3
+PT="$(curl -s -u x:pw "localhost:$PORT/api/inbox/thread?session=owner:claude:ps1&read=0")"
+check "a prompt typed in the agent window shows as your message" "echo '$PT' | jq -e '[.messages[] | select(.role==\"user\" and .status==\"sent\")] | length == 1 and (.[0].text | startswith(\"please refactor the parser\"))' >/dev/null"
+check "typed prompts keep their line breaks"      "echo '$PT' | jq -e '.messages[0].text | contains(\"\\n\")' >/dev/null"
+check "secrets are redacted in typed prompts"     "! echo '$PT' | grep -q SECRET555"
+check "a prompt delivered by the inbox is not duplicated" "echo '$PT' | jq -e '[.messages[] | select(.text | contains(\"answer sent from the inbox\"))] | length == 0' >/dev/null"
+check "typed prompts are never handed to a Mac as replies" "[ \"\$(curl -s -H 'authorization: Bearer tok' localhost:$PORT/api/replies/pending | jq 'map(select(.session==\"ps1\")) | length')\" = 0 ]"
+check "codex log reader also brings in your prompts" "curl -s -u x:pw 'localhost:$PORT/api/inbox/thread?session=owner:codex:$UUID&read=0' | jq -e '[.messages[] | select(.role==\"user\" and .status==\"sent\")] | length >= 3' >/dev/null"
+check "no secret from a codex prompt reaches the inbox" "! curl -s -u x:pw 'localhost:$PORT/api/inbox/thread?session=owner:codex:$UUID&read=0' | grep -q SECRET999"
 
 echo "multi-user"
 ADD="$(curl -s -u x:pw -X POST localhost:$PORT/api/users -H 'content-type: application/json' -d '{"name":"Investor Demo"}')"
