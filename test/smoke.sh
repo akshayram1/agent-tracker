@@ -22,6 +22,10 @@ mkdir -p "$TMP/home"; echo '{"hooks":{"Stop":[{"hooks":[{"type":"command","comma
 bin/agent-cal.sh setup --yes --url "http://127.0.0.1:$PORT" --token tok >/dev/null 2>&1
 A="$AGENT_CAL_HOME/agent-cal.sh"
 
+echo "policy rules (unit)"
+node test/policy.test.mjs | sed 's/^/  /'
+check "all policy rule checks pass" "node test/policy.test.mjs >/dev/null"
+
 echo "setup"
 check "claude hook installed"        "grep -q agent-cal.sh '$TMP/claude.json'"
 check "Claude's Stop hook gets a 90s timeout (it may wait for a reply)" "jq -e '[.hooks.Stop[].hooks[] | select(.command | contains(\"agent-cal.sh\")) | .timeout] | any(. == 90)' '$TMP/claude.json' >/dev/null"
@@ -389,6 +393,83 @@ sleep 1
 check "a working agent is reported as running"    "curl -s -u x:pw 'localhost:$PORT/api/inbox/thread?session=owner:claude:wk1&read=0' | jq -e '.running == true' >/dev/null"
 check "an idle agent is not"                      "curl -s -u x:pw 'localhost:$PORT/api/inbox/thread?session=owner:claude:wk2&read=0' | jq -e '.running == false' >/dev/null"
 
+echo "manager: rules, modes and log"
+"$A" enable-replies --yes >/dev/null
+mreq() { curl -s -X POST "localhost:$PORT/api/approvals/request" -H 'authorization: Bearer tok' -H 'content-type: application/json' -d "$(jq -cn --arg t "$1" --arg d "$2" --arg s "${3:-mg1}" '{agent:"claude",session:$s,tool:$t,detail:$d}')"; }
+mset() { curl -s -u x:pw -X POST "localhost:$PORT/api/manager/settings" -H 'content-type: application/json' -d "$1"; }
+top() { curl -s -u x:pw localhost:$PORT/api/approvals | jq -c '.[0]'; }
+post_ev '{"agent":"claude","hook":"Stop","session":"mg1","cwd":"/w/mg","final":"Idle."}'
+
+M0="$(curl -s -u x:pw localhost:$PORT/api/manager)"
+check "defaults: suggest mode, safe classes on, project writes off" "echo '$M0' | jq -e '.mode == \"suggest\" and .classes.read and .classes.web and .classes.safe_bash and (.classes.project_write | not) and (.classInfo | length == 4)' >/dev/null"
+
+R1="$(mreq Bash 'ls -la')"
+check "suggest mode never answers by itself"          "echo '$R1' | jq -e '.status == \"pending\"' >/dev/null"
+check "a safe command is suggested as Approve"        "top | jq -e '.suggestion == \"allow\" and .risk == \"low\" and (.reason | contains(\"read-only\"))' >/dev/null"
+mreq Bash 'rm -rf build' >/dev/null
+check "a dangerous command is flagged and has no suggestion" "top | jq -e '.risk == \"danger\" and .suggestion == null and (.reason | contains(\"risky\"))' >/dev/null"
+mreq Bash 'npm test' >/dev/null
+check "an ordinary command is neither safe nor flagged"  "top | jq -e '.risk == \"normal\" and .suggestion == null' >/dev/null"
+mreq Bash 'git status' >/dev/null; GID="$(top | jq -r .id)"
+api_post /api/approvals/decide "{\"id\":$GID,\"decision\":\"allow\"}" >/dev/null
+LOG="$(curl -s -u x:pw localhost:$PORT/api/manager/log)"
+check "every request is logged"                       "echo '$LOG' | jq -e 'length >= 4' >/dev/null"
+check "your answer is recorded as yours"              "echo '$LOG' | jq -e '[.[] | select(.detail == \"git status\")][0] | .decidedBy == \"you\" and .decision == \"allow\" and .suggestion == \"allow\"' >/dev/null"
+check "stats show you agreed with a suggestion"       "curl -s -u x:pw localhost:$PORT/api/manager | jq -e '.stats.suggested >= 1 and .stats.agreed >= 1 and .stats.risky >= 1' >/dev/null"
+
+# auto mode: clearly safe things are answered at once; risky ones still reach a person
+mset '{"mode":"auto"}' >/dev/null
+RA="$(mreq Bash 'git status')"
+check "auto mode approves a safe command without you"  "echo '$RA' | jq -e '.status == \"allowed\" and .auto == true' >/dev/null"
+t0=$(date +%s); out="$(jq -cn '{hook_event_name:"PermissionRequest",session_id:"mg1",cwd:"/w/mg",tool_name:"Bash",tool_input:{command:"git diff"}}' | AGENT_CAL_APPROVE_WAIT=20 "$A" event claude)"; dt=$(( $(date +%s) - t0 ))
+check "the hook gets that allow at once, nothing to click" "echo '$out' | jq -e '.hookSpecificOutput.decision.behavior == \"allow\"' >/dev/null && [ $dt -le 5 ]"
+check "auto mode still sends dangerous commands to you" "[ \"\$(mreq Bash 'git push --force' | jq -r .status)\" = pending ]"
+check "auto mode still sends unknown commands to you"   "[ \"\$(mreq Bash 'npm test' | jq -r .status)\" = pending ]"
+check "auto-approved requests are logged as automatic"  "curl -s -u x:pw localhost:$PORT/api/manager/log | jq -e '[.[] | select(.decidedBy == \"auto\" and .rule == \"class:safe_bash\")] | length >= 2' >/dev/null"
+
+# your own rules
+check "an allow rule must be specific"                "[ \$(curl -s -o /dev/null -w '%{http_code}' -u x:pw -X POST localhost:$PORT/api/manager/rules -H 'content-type: application/json' -d '{\"tool\":\"*\",\"kind\":\"contains\",\"pattern\":\"anything\",\"action\":\"allow\"}') = 400 ]"
+check "a very short allow pattern is refused"         "[ \$(curl -s -o /dev/null -w '%{http_code}' -u x:pw -X POST localhost:$PORT/api/manager/rules -H 'content-type: application/json' -d '{\"tool\":\"Bash\",\"kind\":\"contains\",\"pattern\":\"a\",\"action\":\"allow\"}') = 400 ]"
+RID="$(api_post /api/manager/rules '{"tool":"Bash","kind":"contains","pattern":"prod","action":"deny","note":"never touch prod"}' | jq -r .id)"
+RD="$(mreq Bash 'ls prod/')"
+check "a deny rule blocks the request for you"        "echo '$RD' | jq -e '.status == \"denied\" and .auto == true and (.reason | contains(\"never touch prod\"))' >/dev/null"
+out="$(jq -cn '{hook_event_name:"PermissionRequest",session_id:"mg1",cwd:"/w/mg",tool_name:"Bash",tool_input:{command:"ls prod/"}}' | AGENT_CAL_APPROVE_WAIT=20 "$A" event claude)"
+check "the agent is told why it was refused"          "echo '$out' | jq -e '.hookSpecificOutput.decision.behavior == \"deny\" and (.hookSpecificOutput.decision.message | contains(\"never touch prod\"))' >/dev/null"
+api_post /api/manager/rules/delete "{\"id\":$RID}" >/dev/null
+check "deleting the rule lifts the block"             "[ \"\$(mreq Bash 'ls prod/' | jq -r .status)\" = allowed ]"
+AID2="$(api_post /api/manager/rules '{"tool":"Bash","kind":"prefix","pattern":"npm test","action":"allow"}' | jq -r .id)"
+check "your allow rule approves what it matches"      "[ \"\$(mreq Bash 'npm test' | jq -r .status)\" = allowed ]"
+check "your allow rule cannot unlock a dangerous command" "[ \"\$(api_post /api/manager/rules '{\"tool\":\"Bash\",\"kind\":\"prefix\",\"pattern\":\"rm\",\"action\":\"allow\"}' >/dev/null; mreq Bash 'rm -rf build' | jq -r .status)\" = pending ]"
+curl -s -o /dev/null -u x:pw "localhost:$PORT/api/manager" >/dev/null
+for id in $(curl -s -u x:pw localhost:$PORT/api/manager | jq -r '.rules[].id'); do api_post /api/manager/rules/delete "{\"id\":$id}" >/dev/null; done
+
+# "stop auto-approving this"
+SID="$(curl -s -u x:pw localhost:$PORT/api/manager/log | jq -r '[.[] | select(.rule == "class:safe_bash" and .decidedBy == "auto")][0].id')"
+api_post /api/manager/stop "{\"id\":$SID}" >/dev/null
+check "stop switches that safe class off"             "curl -s -u x:pw localhost:$PORT/api/manager | jq -e '.classes.safe_bash == false' >/dev/null"
+check "…so the same kind of command now waits for you" "[ \"\$(mreq Bash 'git log' | jq -r .status)\" = pending ]"
+mset '{"classes":{"safe_bash":true}}' >/dev/null
+
+# writes inside the project are a separate switch
+check "project writes are off by default (auto mode still asks)" "[ \"\$(mreq Write '/w/mg/src/a.ts' | jq -r .status)\" = pending ]"
+mset '{"classes":{"project_write":true}}' >/dev/null
+check "with it on, a write inside the project is approved"  "[ \"\$(mreq Write '/w/mg/src/a.ts' | jq -r .status)\" = allowed ]"
+check "a write outside the project still asks"        "[ \"\$(mreq Write '/w/elsewhere/a.ts' | jq -r .status)\" = pending ]"
+check "a write to .env still asks"                    "[ \"\$(mreq Write '/w/mg/.env' | jq -r .status)\" = pending ]"
+
+# off: the manager steps aside completely
+mset '{"mode":"off"}' >/dev/null
+N0="$(curl -s -u x:pw localhost:$PORT/api/manager/log?limit=200 | jq length)"
+check "off: a safe command just waits, as before"     "[ \"\$(mreq Bash 'ls' | jq -r .status)\" = pending ] && top | jq -e '.suggestion == null and .risk == null' >/dev/null"
+check "off: nothing is logged"                        "[ \"\$(curl -s -u x:pw localhost:$PORT/api/manager/log?limit=200 | jq length)\" = $N0 ]"
+mset '{"mode":"suggest"}' >/dev/null
+
+# validation
+check "a bad mode is rejected"                        "[ \$(curl -s -o /dev/null -w '%{http_code}' -u x:pw -X POST localhost:$PORT/api/manager/settings -H 'content-type: application/json' -d '{\"mode\":\"yolo\"}') = 400 ]"
+check "an unknown class is rejected"                  "[ \$(curl -s -o /dev/null -w '%{http_code}' -u x:pw -X POST localhost:$PORT/api/manager/settings -H 'content-type: application/json' -d '{\"classes\":{\"everything\":true}}') = 400 ]"
+check "manager endpoints need the login"              "[ \$(curl -s -o /dev/null -w '%{http_code}' localhost:$PORT/api/manager) = 401 ]"
+"$A" disable-replies >/dev/null
+
 echo "multi-user"
 ADD="$(curl -s -u x:pw -X POST localhost:$PORT/api/users -H 'content-type: application/json' -d '{"name":"Investor Demo"}')"
 NPW="$(echo "$ADD" | jq -r .password)"; NID="$(echo "$ADD" | jq -r .user.id)"
@@ -407,6 +488,8 @@ check "user cannot see the owner's sessions"  "! curl -s -b '$J2' localhost:$POR
 check "user cannot read the owner's inbox"        "[ \"\$(curl -s -b '$J2' localhost:$PORT/api/inbox | jq -c '.threads')\" = '[]' ]"
 check "user cannot reply into the owner's thread"  "[ \$(curl -s -o /dev/null -w '%{http_code}' -b '$J2' -X POST localhost:$PORT/api/inbox/reply -H 'content-type: application/json' -d '{\"session\":\"owner:claude:ib1\",\"text\":\"x\"}') = 404 ]"
 check "user cannot approve ahead for the owner's chat" "[ \$(curl -s -o /dev/null -w '%{http_code}' -b '$J2' -X POST localhost:$PORT/api/approvals/preapprove -H 'content-type: application/json' -d '{\"session\":\"owner:claude:ap8\",\"tool\":\"WebFetch\",\"kind\":\"once\"}') = 404 ]"
+check "user starts with the manager's defaults, not the owner's" "curl -s -b '$J2' localhost:$PORT/api/manager | jq -e '.mode == \"suggest\" and (.rules | length == 0) and .stats.total == 0' >/dev/null"
+check "user cannot read the owner's manager log"      "[ \"\$(curl -s -b '$J2' localhost:$PORT/api/manager/log)\" = '[]' ]"
 check "user's token cannot claim the owner's replies" "[ \"\$(curl -s -H 'authorization: Bearer $TOK2' localhost:$PORT/api/replies/pending)\" = '[]' ]"
 curl -s -o /dev/null -u x:pw -X DELETE "localhost:$PORT/api/users/$NID" -H 'content-type: application/json'
 check "removed user's cookie stops working"  "[ \$(code -b '$J2' localhost:$PORT/api/sessions) = 401 ]"

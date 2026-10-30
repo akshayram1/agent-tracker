@@ -18,7 +18,7 @@ const err = (status, message) => Object.assign(new Error(message), { status });
 const clip = (s, n) => String(s ?? '').slice(0, n);
 
 export class Approvals {
-  constructor(db) { this.db = db; }
+  constructor(db, manager = null) { this.db = db; this.manager = manager; }
 
   async request(uid, { agent, session, tool, detail }) {
     const id = `${uid}:${clip(agent, 20)}:${clip(session, 80)}`;
@@ -33,11 +33,31 @@ export class Approvals {
       `SELECT id, kind FROM approval_rules WHERE user_id = $1 AND session_id = $2 AND tool = $3 AND expires_at > $4
           AND (kind = 'timed' OR (kind = 'once' AND NOT used)) ORDER BY (kind = 'timed') DESC, id LIMIT 1`,
       [uid, id, clip(tool, 60), now]);
+    const [sess] = await this.db.query('SELECT cwd FROM sessions WHERE id = $1', [id]);
+    const base = { sessionId: id, agent: clip(agent, 20), cwd: sess?.cwd || '', tool: clip(tool, 60), detail: clip(detail, 1500), approvalId: row.id };
     if (rule) {
       await this.db.query('UPDATE approval_rules SET uses = uses + 1, used = used OR kind = \'once\' WHERE id = $1', [rule.id]);
       await this.db.query(`UPDATE approvals SET status = 'allowed', decided_at = $2 WHERE id = $1`, [row.id, now]);
+      await this.manager?.record(uid, { ...base, tri: null, decision: 'allow', decidedBy: 'ahead rule' });
       return { id: row.id, status: 'allowed', rule: rule.kind };
     }
+    if (!this.manager) return { id: row.id, status: 'pending' };
+
+    // the manager's rules look at it first: clearly safe ones can be approved without you, risky ones are flagged
+    const tri = await this.manager.triage(uid, { tool: clip(tool, 60), detail: clip(detail, 1500), cwd: sess?.cwd || '' });
+    if (tri.off) return { id: row.id, status: 'pending' };
+    const auto = tri.mode === 'auto' && (tri.verdict === 'allow' || tri.verdict === 'deny');
+    if (auto) {
+      const status = tri.verdict === 'allow' ? 'allowed' : 'denied';
+      await this.db.query(
+        `UPDATE approvals SET status = $2, decided_at = $3, auto = true, risk = $4, reason = $5 WHERE id = $1`,
+        [row.id, status, now, tri.risk, clip(tri.reason, 300)]);
+      await this.manager.record(uid, { ...base, tri, decision: tri.verdict, decidedBy: 'auto' });
+      return { id: row.id, status, auto: true, reason: tri.reason };
+    }
+    const suggestion = tri.verdict === 'allow' ? 'allow' : tri.verdict === 'deny' ? 'deny' : null;
+    await this.db.query('UPDATE approvals SET risk = $2, suggestion = $3, reason = $4 WHERE id = $1', [row.id, tri.risk, suggestion, clip(tri.reason, 300)]);
+    await this.manager.record(uid, { ...base, tri, decision: null, decidedBy: null });
     return { id: row.id, status: 'pending' };
   }
 
@@ -68,16 +88,16 @@ export class Approvals {
   async waitStatus(uid, id, waitMs) {
     const end = Date.now() + Math.min(Math.max(waitMs, 0), MAX_HOLD_MS);
     for (;;) {
-      const { status } = await this.status(uid, id);
-      if (status !== 'pending' || Date.now() >= end) return { status };
+      const st = await this.status(uid, id);
+      if (st.status !== 'pending' || Date.now() >= end) return st;
       await sleep(POLL_MS);
     }
   }
 
   async status(uid, id) {
-    const [r] = await this.db.query('SELECT status FROM approvals WHERE id = $1 AND user_id = $2', [id, uid]);
+    const [r] = await this.db.query('SELECT status, auto, reason FROM approvals WHERE id = $1 AND user_id = $2', [id, uid]);
     if (!r) throw err(404, 'no such approval');
-    return { status: r.status };
+    return { status: r.status, auto: r.auto, reason: r.auto ? r.reason : '' };   // the reason is only passed on to the agent for rule-based answers
   }
 
   /** The hook reports what became of it: used (it passed your decision on) or expired (it stopped waiting). */
@@ -117,11 +137,11 @@ export class Approvals {
 
   async pending(uid) {
     const rows = await this.db.query(
-      `SELECT a.id, a.session_id, a.tool, a.detail, a.at, s.agent, s.cwd FROM approvals a LEFT JOIN sessions s ON s.id = a.session_id
+      `SELECT a.id, a.session_id, a.tool, a.detail, a.at, a.risk, a.suggestion, a.reason, s.agent, s.cwd FROM approvals a LEFT JOIN sessions s ON s.id = a.session_id
         WHERE a.user_id = $1 AND a.status = 'pending' AND a.at > $2 ORDER BY a.at DESC LIMIT 20`, [uid, Date.now() - WAIT_MS]);
     return rows.map((r) => ({
       id: r.id, session: r.session_id, agent: r.agent || r.session_id.split(':')[1], project: basename(r.cwd || '') || 'session',
-      tool: r.tool, detail: r.detail, at: r.at,
+      tool: r.tool, detail: r.detail, at: r.at, risk: r.risk || null, suggestion: r.suggestion || null, reason: r.reason || '',
     }));
   }
 
@@ -131,5 +151,6 @@ export class Approvals {
       `UPDATE approvals SET status = $3, decided_at = $4 WHERE id = $1 AND user_id = $2 AND status = 'pending' AND at > $5 RETURNING id`,
       [id, uid, decision === 'allow' ? 'allowed' : 'denied', Date.now(), Date.now() - WAIT_MS]);
     if (!r.length) throw err(404, 'that request is no longer waiting: answer it in the agent window');
+    await this.manager?.settle(id, decision, 'you');
   }
 }

@@ -195,7 +195,7 @@
   /* inbox */
   .badge-n { display: inline-grid; place-items: center; min-width: 18px; height: 18px; padding: 0 5px; margin-left: 6px; border-radius: 999px;
     background: var(--alert); color: #fff; font-size: 11px; font-weight: 700; vertical-align: 1px; }
-  main[data-view="inbox"] { grid-template-columns: minmax(0, 1fr); }
+  main[data-view="inbox"], main[data-view="manager"] { grid-template-columns: minmax(0, 1fr); }
   .inbox { display: grid; grid-template-columns: 320px minmax(0, 1fr); height: max(520px, calc(100vh - 270px)); overflow: hidden; border-radius: 14px; }
   .ib-list { border-right: 1px solid var(--line); overflow: auto; }
   .ib-item { display: block; width: 100%; text-align: left; padding: 12px 14px; border: 0; border-bottom: 1px solid var(--line); background: none; cursor: pointer; }
@@ -255,6 +255,44 @@
   .banner .grow { flex: 1; min-width: 180px; }
   @media (max-width: 860px) { .banner { margin: 10px 16px 0; } }
 
+
+  /* manager */
+  .mgr { padding: 18px 20px 22px; display: grid; gap: 22px; }
+  .mgr h2 { margin: 0 0 4px; font-size: 15px; letter-spacing: -.01em; }
+  .mgr .lead { color: var(--muted); font-size: 13px; margin: 0 0 12px; }
+  .mgr-stats { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 12px; }
+  .mgr-stat { border: 1px solid var(--line); border-radius: 12px; padding: 12px 14px; background: var(--soft); }
+  .mgr-stat .v { font-size: 24px; font-weight: 750; letter-spacing: -.02em; font-variant-numeric: tabular-nums; }
+  .mgr-stat .k { font-size: 11px; text-transform: uppercase; letter-spacing: .07em; color: var(--muted); font-weight: 650; }
+  .modes { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 10px; }
+  .mode { text-align: left; border: 1px solid var(--line); background: var(--panel); border-radius: 12px; padding: 12px 14px; cursor: pointer; }
+  .mode:hover { background: var(--soft); }
+  .mode[aria-pressed="true"] { border-color: var(--accent); box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent) 22%, transparent); }
+  .mode b { display: block; margin-bottom: 2px; } .mode span { color: var(--muted); font-size: 12.5px; }
+  .toggles { display: grid; gap: 8px; }
+  .toggle { display: flex; gap: 10px; align-items: flex-start; font-size: 13.5px; cursor: pointer; }
+  .toggle input { margin-top: 3px; accent-color: var(--accent); width: 16px; height: 16px; }
+  table.mt { width: 100%; border-collapse: collapse; font-size: 12.5px; }
+  table.mt th { text-align: left; color: var(--muted); font-size: 11px; text-transform: uppercase; letter-spacing: .05em; padding: 6px 8px; border-bottom: 1px solid var(--line); }
+  table.mt td { padding: 9px 8px; border-bottom: 1px solid var(--line); vertical-align: top; }
+  table.mt .mono { font-family: ui-monospace, "SF Mono", Menlo, monospace; font-size: 12px; word-break: break-all; max-width: 340px; }
+  .chip { display: inline-block; font-size: 11px; font-weight: 700; padding: 1px 9px; border-radius: 999px; border: 1px solid var(--line); white-space: nowrap; }
+  .chip.ok { color: var(--ok); border-color: color-mix(in srgb, var(--ok) 45%, var(--line)); }
+  .chip.no { color: var(--alert); border-color: color-mix(in srgb, var(--alert) 45%, var(--line)); }
+  .chip.wait { color: var(--warn); border-color: color-mix(in srgb, var(--warn) 45%, var(--line)); }
+  .chip.dim { color: var(--muted); }
+  .rule-form { display: grid; grid-template-columns: 120px 120px minmax(0, 1fr) 150px minmax(0, 1fr) auto; gap: 8px; margin-top: 10px; align-items: center; }
+  .rule-form input, .rule-form select { padding: 8px 10px; border: 1px solid var(--line); border-radius: 9px; background: var(--bg); color: var(--ink); font: inherit; min-width: 0; }
+  .ap-sugg { margin-top: 10px; padding: 8px 11px; border-radius: 9px; font-size: 12.5px; display: flex; gap: 8px; align-items: baseline; flex-wrap: wrap; }
+  .ap-sugg.ok { background: color-mix(in srgb, var(--ok) 12%, var(--panel)); border: 1px solid color-mix(in srgb, var(--ok) 40%, var(--line)); }
+  .ap-sugg.danger { background: color-mix(in srgb, var(--alert) 12%, var(--panel)); border: 1px solid color-mix(in srgb, var(--alert) 50%, var(--line)); }
+  .ap-sugg.note { background: var(--soft); border: 1px solid var(--line); color: var(--muted); }
+  @media (max-width: 860px) {
+    .mgr-stats { grid-template-columns: repeat(2, minmax(0, 1fr)); } .modes { grid-template-columns: 1fr; }
+    .rule-form { grid-template-columns: 1fr 1fr; } .mgr { padding: 14px 12px 18px; }
+    table.mt .hide-m { display: none; }
+  }
+
   /* details popover */
   #detail { position: fixed; right: 22px; bottom: 22px; width: min(380px, calc(100vw - 32px)); padding: 16px 18px; z-index: 20; }
   #detail h3 { margin: 0 28px 10px 0; font-size: 14px; }
@@ -313,6 +351,7 @@
     <button id="vTimeline" aria-pressed="true">Timeline</button>
     <button id="vCalendar" aria-pressed="false">Calendar</button>
     <button id="vInbox" aria-pressed="false">Inbox<span class="badge-n" id="inboxBadge" hidden>0</span></button>
+    <button id="vManager" aria-pressed="false">Manager</button>
   </div>
   <div class="grow"></div>
   <div class="conn"><span class="dot" id="dot"></span><span id="connText">connecting…</span></div>
@@ -354,6 +393,10 @@
       <span><i style="background:var(--alert);border-radius:50%"></i>Needs approval</span>
       <span>Each bar is one turn (prompt → done). Ringed bars are running now.</span>
     </div>
+  </section>
+
+  <section class="card" id="mgrCard" hidden>
+    <div class="mgr" id="mgrBody"><div class="empty">Loading…</div></div>
   </section>
 
   <section class="card" id="inboxCard" hidden>
@@ -549,8 +592,11 @@ function renderApprovals() {
         <div><b>${esc(LABEL[a.agent] || a.agent)} · ${esc(a.project)}</b><div class="sub">asked ${ago(a.at)}</div></div>
         <span class="ap-tool" style="margin-left:auto">${esc(a.tool || 'tool')}</span></div>
       <div class="ap-cmd">${esc(a.detail || '(no details)')}</div>
+      ${a.risk === 'danger' ? `<div class="ap-sugg danger"><b>⚠ Check this one.</b> ${esc(a.reason)}</div>`
+        : a.suggestion === 'allow' ? `<div class="ap-sugg ok"><b>Looks safe:</b> ${esc(a.reason)}</div>`
+        : a.reason ? `<div class="ap-sugg note">${esc(a.reason)}</div>` : ''}
       <div class="ap-actions">
-        <button class="btn ok" data-ap="${a.id}" data-d="allow">Approve</button>
+        <button class="btn ok" data-ap="${a.id}" data-d="allow" data-risk="${a.risk || ''}">Approve</button>
         <button class="btn no" data-ap="${a.id}" data-d="deny">Deny</button>
         <span class="sub">The agent is waiting for this now.</span>
       </div>
@@ -568,7 +614,9 @@ function renderApprovals() {
       <div style="flex:1"><b>${esc(r.tool)}</b> · ${esc(LABEL[r.agent] || r.agent)} · ${esc(r.project)}
         <div class="sub">${r.kind === 'once' ? 'the next request only' : 'every request'} · until ${fmtTime(r.expiresAt)}</div></div>
       <button class="btn" data-cancel-rule="${r.id}">Cancel</button></div>`).join('')}</div>` : '';
-  $('apBody').innerHTML = (cards || '<div class="ap-empty"><b>Nothing is waiting on you.</b><br>When an agent asks for permission it shows up here.</div>') + ruleList;
+  const safe = list.filter((a) => a.suggestion === 'allow' && a.risk !== 'danger');
+  const bulk = safe.length >= 2 ? `<div class="ap-actions" style="margin-bottom:-4px"><button class="btn ok" data-bulk="${safe.map((a) => a.id).join(',')}">Approve the ${safe.length} that look safe</button></div>` : '';
+  $('apBody').innerHTML = bulk + (cards || '<div class="ap-empty"><b>Nothing is waiting on you.</b><br>When an agent asks for permission it shows up here.</div>') + ruleList;
 }
 
 // Approve ahead: only for tools that can be approved without seeing the exact command (never Bash)
@@ -610,7 +658,15 @@ $('apBody').addEventListener('click', async (e) => {
     } catch (err) { if (err.message !== 'login') toast(err.message); }
     return loadApprovals();
   }
+  const bulk = e.target.closest('[data-bulk]');
+  if (bulk) {
+    const ids = bulk.dataset.bulk.split(',').map(Number);
+    pendingApprovals = pendingApprovals.filter((a) => !ids.includes(a.id)); renderBanner(); renderApprovals(); toast(`Approved ${ids.length}`);
+    await Promise.all(ids.map((id) => api('/api/approvals/decide', { method: 'POST', body: { id, decision: 'allow' } }).catch(() => {})));
+    apVersion = ''; return;
+  }
   const b = e.target.closest('[data-ap]'); if (!b) return;
+  if (b.dataset.risk === 'danger' && b.dataset.d === 'allow' && !confirm('This request was flagged as risky. Approve it anyway?')) return;
   // optimistic: the card leaves at once; the hub's answer to the agent is already on its way
   const id = Number(b.dataset.ap), decision = b.dataset.d;
   pendingApprovals = pendingApprovals.filter((a) => a.id !== id);
@@ -1021,6 +1077,106 @@ $('ibText').addEventListener('keydown', (e) => {
 });
 $('ibText').addEventListener('input', () => { const t = $('ibText'); t.style.height = 'auto'; t.style.height = Math.min(160, t.scrollHeight) + 'px'; });
 
+/* ───────── manager ───────── */
+let mgr = null, mgrLog = [], mgrBusy = false;
+const MODE_INFO = {
+  off: ['Off', 'No judging. Every request waits for you, as before.'],
+  suggest: ['Suggest', 'The rules look at each request and tell you what they would do. You still press Approve.'],
+  auto: ['Auto (safe only)', 'Clearly safe requests are approved without you. Anything risky or unknown still waits for you.'],
+};
+async function loadManager() {
+  if (mgrBusy) return; mgrBusy = true;
+  try { [mgr, mgrLog] = await Promise.all([api('/api/manager'), api('/api/manager/log?limit=60')]); renderManager(); }
+  catch (e) { if (e.message !== 'login') $('mgrBody').innerHTML = `<div class="empty">${esc(e.message)}</div>`; }
+  finally { mgrBusy = false; }
+}
+function outcome(l) {
+  const ok = (t) => `<span class="chip ok">${t}</span>`, no = (t) => `<span class="chip no">${t}</span>`, dim = (t) => `<span class="chip dim">${t}</span>`;
+  if (l.decidedBy === 'auto') return l.decision === 'allow' ? ok('Auto-approved') : no('Blocked by your rule');
+  if (l.decidedBy === 'you') return `${l.decision === 'allow' ? ok('You approved') : no('You denied')}${l.suggestion ? (l.suggestion === l.decision ? ' <span class="sub">· as suggested</span>' : ' <span class="sub">· you overrode the suggestion</span>') : ''}`;
+  if (l.decidedBy === 'ahead rule') return ok('Approved ahead');
+  if (l.decidedBy === 'expired') return dim('Not answered');
+  return `<span class="chip wait">Waiting for you</span>`;
+}
+function renderManager() {
+  const m = mgr, st = m.stats, pct = st.total ? Math.round(st.auto / st.total * 100) : 0;
+  const agree = st.suggested ? `${st.agreed} of ${st.suggested}` : '—';
+  $('mgrBody').innerHTML = `
+    <div>
+      <h2>Today</h2>
+      <div class="mgr-stats">
+        <div class="mgr-stat"><div class="k">Requests</div><div class="v">${st.total}</div></div>
+        <div class="mgr-stat"><div class="k">Handled without you</div><div class="v">${st.auto}<span class="sub" style="font-size:13px;font-weight:500"> · ${pct}%</span></div></div>
+        <div class="mgr-stat"><div class="k">You agreed with</div><div class="v">${agree}</div></div>
+        <div class="mgr-stat"><div class="k">Flagged risky</div><div class="v">${st.risky}</div></div>
+      </div>
+    </div>
+    <div>
+      <h2>How much should it do?</h2>
+      <p class="lead">Start with Suggest. Once the log below shows you agreeing with what it recommends, switch to Auto.</p>
+      <div class="modes">${Object.entries(MODE_INFO).map(([k, [name, desc]]) => `
+        <button class="mode" data-mode="${k}" aria-pressed="${m.mode === k}"><b>${name}</b><span>${desc}</span></button>`).join('')}</div>
+    </div>
+    <div>
+      <h2>What counts as safe</h2>
+      <p class="lead">Only these kinds can ever be approved automatically. Dangerous commands (deleting, force-pushing, sudo, secrets, publishing…) are never auto-approved, whatever you switch on.</p>
+      <div class="toggles">${Object.entries(m.classInfo).map(([k, label]) => `
+        <label class="toggle"><input type="checkbox" data-class="${k}" ${m.classes[k] ? 'checked' : ''}><span>${esc(label)}</span></label>`).join('')}</div>
+    </div>
+    <div>
+      <h2>Your own rules</h2>
+      <p class="lead">Checked before the built-in ones. <b>Block</b> and <b>always ask</b> win over everything; an <b>allow</b> rule can't unlock anything dangerous.</p>
+      ${m.rules.length ? `<table class="mt"><thead><tr><th>Tool</th><th>When it</th><th>Then</th><th class="hide-m">Note</th><th></th></tr></thead><tbody>${m.rules.map((r) => `<tr>
+        <td><b>${esc(r.tool === '*' ? 'any tool' : r.tool)}</b></td>
+        <td>${r.kind === 'prefix' ? 'starts with' : 'contains'} <span class="mono">${esc(r.pattern)}</span></td>
+        <td>${r.action === 'allow' ? '<span class="chip ok">always allow</span>' : r.action === 'deny' ? '<span class="chip no">always block</span>' : '<span class="chip wait">always ask me</span>'}</td>
+        <td class="hide-m sub">${esc(r.note)}</td><td style="text-align:right"><button class="btn" data-del-rule="${r.id}">Remove</button></td></tr>`).join('')}</tbody></table>` : '<div class="sub">No rules yet.</div>'}
+      <form class="rule-form" id="ruleForm">
+        <input name="tool" list="toolList" placeholder="Tool (Bash…)" value="Bash" required>
+        <select name="kind"><option value="contains">contains</option><option value="prefix">starts with</option></select>
+        <input name="pattern" placeholder="text to match, e.g. prod or npm test" required>
+        <select name="action"><option value="deny">Always block</option><option value="ask">Always ask me</option><option value="allow">Always allow</option></select>
+        <input name="note" placeholder="Note (shown to the agent when blocked)">
+        <button class="btn primary">Add rule</button>
+      </form>
+      <datalist id="toolList"><option value="Bash"><option value="Write"><option value="Edit"><option value="WebFetch"><option value="WebSearch"><option value="Read"><option value="Grep"><option value="*"></datalist>
+    </div>
+    <div>
+      <h2>What happened to each request</h2>
+      ${mgrLog.length ? `<table class="mt"><thead><tr><th>When</th><th>Where</th><th>Request</th><th>Outcome</th><th class="hide-m">Why</th><th></th></tr></thead><tbody>${mgrLog.map((l) => `<tr>
+        <td class="sub" style="white-space:nowrap">${fmtTime(l.at)}</td>
+        <td>${esc(LABEL[l.agent] || l.agent)} · ${esc(l.project)}</td>
+        <td><b>${esc(l.tool)}</b>${l.risk === 'danger' ? ' <span class="chip no">risky</span>' : ''}<div class="mono">${esc((l.detail || '').slice(0, 160))}</div></td>
+        <td>${outcome(l)}</td><td class="hide-m sub">${esc(l.reason || '')}</td>
+        <td style="text-align:right">${l.decidedBy === 'auto' && l.decision === 'allow' && l.rule ? `<button class="btn" data-stop="${l.id}" title="Stop approving this kind automatically">Stop auto-approving</button>` : ''}</td></tr>`).join('')}</tbody></table>`
+      : '<div class="sub">Nothing yet. Requests from your agents show up here with what the rules made of them.</div>'}
+    </div>`;
+}
+$('mgrBody').addEventListener('click', async (e) => {
+  const mode = e.target.closest('[data-mode]'), del = e.target.closest('[data-del-rule]'), stop = e.target.closest('[data-stop]');
+  try {
+    if (mode) { await api('/api/manager/settings', { method: 'POST', body: { mode: mode.dataset.mode } }); toast(`Manager: ${MODE_INFO[mode.dataset.mode][0]}`); }
+    else if (del) { await api('/api/manager/rules/delete', { method: 'POST', body: { id: Number(del.dataset.delRule) } }); toast('Rule removed'); }
+    else if (stop) { await api('/api/manager/stop', { method: 'POST', body: { id: Number(stop.dataset.stop) } }); toast('Won\'t auto-approve that kind any more'); }
+    else return;
+  } catch (err) { if (err.message !== 'login') toast(err.message); }
+  await loadManager();
+});
+$('mgrBody').addEventListener('change', async (e) => {
+  const c = e.target.closest('[data-class]'); if (!c) return;
+  try { await api('/api/manager/settings', { method: 'POST', body: { classes: { [c.dataset.class]: c.checked } } }); toast('Saved'); }
+  catch (err) { if (err.message !== 'login') toast(err.message); }
+  await loadManager();
+});
+$('mgrBody').addEventListener('submit', async (e) => {
+  if (e.target.id !== 'ruleForm') return;
+  e.preventDefault();
+  const f = Object.fromEntries(new FormData(e.target));
+  try { await api('/api/manager/rules', { method: 'POST', body: f }); toast('Rule added'); }
+  catch (err) { if (err.message !== 'login') toast(err.message); return; }
+  await loadManager();
+});
+
 /* ───────── calendar view ───────── */
 let cal;
 function calHeight() { return Math.max(420, innerHeight - $('calCard').getBoundingClientRect().top - 36); }
@@ -1056,6 +1212,9 @@ function setView(v) {
   $('calCard').hidden = v !== 'calendar';
   $('inboxCard').hidden = v !== 'inbox';
   $('vInbox').setAttribute('aria-pressed', v === 'inbox');
+  $('mgrCard').hidden = v !== 'manager';
+  $('vManager').setAttribute('aria-pressed', v === 'manager');
+  if (v === 'manager') loadManager();
   $('side').hidden = v !== 'calendar';
   if (v === 'calendar') { initCalendar(); cal && (cal.setOption('height', calHeight()), cal.updateSize(), cal.refetchEvents()); }
   tick();
@@ -1063,6 +1222,7 @@ function setView(v) {
 $('vTimeline').onclick = () => setView('timeline');
 $('vCalendar').onclick = () => setView('calendar');
 $('vInbox').onclick = () => setView('inbox');
+$('vManager').onclick = () => setView('manager');
 
 $('ranges').addEventListener('click', (e) => {
   const b = e.target.closest('button'); if (!b) return;
@@ -1099,6 +1259,7 @@ async function tick() {
       api(`/api/usage?start=${iso(+t0)}`),
     ]);
     sessions = s; today = td; events = ev; usageToday = ut; renderApprovals();
+    if (view === 'manager') await loadManager();
     if (sessions.length || events.length || today.length) everHadData = true;
     renderStats();
     if (view === 'timeline') renderTimeline(); else if (view === 'calendar') { renderSessions(); cal && cal.refetchEvents(); }
@@ -1122,7 +1283,7 @@ addEventListener('resize', () => { if (cal && view === 'calendar') { cal.setOpti
 document.addEventListener('visibilitychange', () => { if (!document.hidden) tick(); });
 renderRanges();
 loadMe();
-setView(['calendar', 'inbox'].includes(view) ? view : 'timeline');
+setView(['calendar', 'inbox', 'manager'].includes(view) ? view : 'timeline');
 setInterval(tick, 5000);   // polling, not SSE: serverless hosting cannot hold a stream open
 watchApprovals();          // approvals use a held request instead (see above)
 </script>

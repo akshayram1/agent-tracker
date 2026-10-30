@@ -82,7 +82,7 @@ bin/agent-cal.sh setup             # install (backs up each config first)
 npm install
 npm start          # http://127.0.0.1:4577, data in ./data/pglite, no login
 npm run demo       # seed a sample day
-npm test           # 149 end-to-end checks (server, hooks, usage, auth, multi-user, installer)
+npm test           # 183 end-to-end checks plus 131 unit checks of the approval rules (server, hooks, usage, auth, multi-user, installer)
 ```
 
 If `DATABASE_URL` is exported in your shell, `npm start` uses that database. Run `unset DATABASE_URL` first to stay local. The test suite unsets it for you.
@@ -132,6 +132,22 @@ When an agent is blocked on a permission prompt, a red **banner** appears at the
 - Only **interactive** Claude Code sessions in the default permission mode ask for permission through this hook. A headless run (`claude -p`, which "Send in background" uses) never fires `PermissionRequest`, and in **auto mode** a classifier decides instead, so neither reaches the popup.
 - Settings in `~/.agent-tracker/config` can be overridden for one run with an environment variable, e.g. `AGENT_CAL_LIVE=off`.
 
+## The manager: rules that sort approvals before you see them
+
+Most approvals are routine. The **Manager** tab sorts every permission request with fixed, testable rules (no AI involved, nothing leaves the hub) into three groups:
+
+1. **Clearly safe**: approved without you, in **Auto** mode, or marked "Looks safe" in **Suggest** mode.
+2. **Dangerous**: flagged "⚠ Check this one" and never auto-approved, whatever else you switch on. Examples: `rm -r`, force-push, `git reset --hard`, `curl | sh`, `sudo`, sending data with `curl -d`, destructive SQL, `kubectl delete`, `terraform apply`, publishing or deploying to production, and touching secrets (`.env`, `~/.ssh`, keys) or agent/repo configuration (`.git`, `.claude`, CI workflows). Approving one asks "are you sure?".
+3. **Everything else**: waits for you as before.
+
+**What counts as safe** (each switchable): read-only tools on files inside the project (Read, Glob, Grep); web search and public web pages (not localhost or private addresses); read-only shell commands (`ls`, `cat`, `git status`, `git diff`… with no pipes, redirects, chaining or substitution); and, off by default, writes inside the project folder.
+
+**Modes:** *Off* (no judging), *Suggest* (default: it only tells you what it would do) and *Auto (safe only)*. The tab shows how many requests were handled without you and how often you agreed with its suggestions, so you can switch to Auto when you trust it. Every request is in the log with its reason, and **Stop auto-approving** turns off the rule that approved one.
+
+**Your own rules** ("when the command contains `prod`: always block, note: never touch prod") are checked first. *Block* and *always ask* win over everything; an *allow* rule can never unlock something dangerous. When a rule blocks a request, the agent is told your note. In Suggest mode nothing is answered for you, and a "safe" suggestion is only as good as the rules: read the log for a few days before trusting Auto.
+
+The same rules sit behind **Approve ahead**, the banner and the popup, so a request answered by a rule reaches the agent in the same ~0.4 s as a click.
+
 ## How it works
 
 | Piece | File |
@@ -142,6 +158,8 @@ When an agent is blocked on a permission prompt, a red **banner** appears at the
 | Turn and approval tracking | `server/tracker.mjs`, `server/normalize.mjs` |
 | Postgres (Supabase) or PGlite locally | `server/db.mjs` |
 | Inbox: threads, replies, hand-off to your Mac | `server/inbox.mjs` |
+| Approvals and approve-ahead | `server/approvals.mjs` |
+| Manager (rules, modes, log) and the rule engine | `server/manager.mjs`, `server/policy.mjs` |
 | Dashboard (timeline, calendar, inbox) | `web/index.html` |
 | Vercel entry | `api/index.mjs`, `vercel.json` |
 | Scripts | `scripts/deploy.sh`, `scripts/users.sh`, `scripts/demo.sh` |

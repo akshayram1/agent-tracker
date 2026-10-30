@@ -488,7 +488,7 @@ hub_post() {   # path json
 approval_wait() {   # native-session input-json
   [ "${AGENT_CAL_REPLIES:-0}" = 1 ] || return 1
   [ "${AGENT_CAL_APPROVE:-on}" != off ] || return 1
-  local wait="${AGENT_CAL_APPROVE_WAIT:-120}" body r id st end tool left
+  local wait="${AGENT_CAL_APPROVE_WAIT:-120}" body r id st end tool left sj rsn
   case "$wait" in ''|*[!0-9]*) wait=120 ;; esac
   [ "$wait" -le 300 ] || wait=300
   # a question the agent asks you is answered by choosing an option in its window; Approve / Deny would mean nothing
@@ -502,13 +502,15 @@ approval_wait() {   # native-session input-json
   id="$(jq -r '.id // empty' <<<"$r" 2>/dev/null)"
   [ -n "$id" ] || return 1
   end=$(( $(date +%s) + wait ))
-  st="$(jq -r '.status // empty' <<<"$r" 2>/dev/null)"           # a request you approved ahead of time is answered at once
+  st="$(jq -r '.status // empty' <<<"$r" 2>/dev/null)"           # a request you approved ahead of time (or a rule settled) is answered at once
+  rsn="$(jq -r '.reason // empty' <<<"$r" 2>/dev/null)"
   while [ "$(date +%s)" -lt "$end" ]; do
     if [ "$st" = pending ] || [ -z "$st" ]; then
       # one request the hub holds open until you press Approve or Deny (no polling delay); re-asked every ~20s
       left=$(( end - $(date +%s) )); [ "$left" -le 20 ] || left=20; [ "$left" -ge 1 ] || left=1
-      st="$(curl -sS -f -m $(( left + 8 )) -H "authorization: Bearer ${AGENT_CAL_TOKEN:-}" \
-            "${AGENT_CAL_URL:-$DEFAULT_URL}/api/approvals/status/$id?wait=$left" 2>/dev/null | jq -r '.status // empty' 2>/dev/null)" || { sleep 1; st=""; }
+      sj="$(curl -sS -f -m $(( left + 8 )) -H "authorization: Bearer ${AGENT_CAL_TOKEN:-}" \
+            "${AGENT_CAL_URL:-$DEFAULT_URL}/api/approvals/status/$id?wait=$left" 2>/dev/null)" || { sleep 1; sj=""; }
+      st="$(jq -r '.status // empty' <<<"$sj" 2>/dev/null)"; rsn="$(jq -r '.reason // empty' <<<"$sj" 2>/dev/null)"
     fi
     case "$st" in
       allowed)
@@ -518,7 +520,7 @@ approval_wait() {   # native-session input-json
       denied)
         hub_post /api/approvals/finish "{\"id\":$id,\"status\":\"used\"}" >/dev/null
         mkdir -p "$HOME_DIR"; printf '%s\tclaude\t%s\tdenied: %s\n' "$(date '+%F %T')" "$1" "$(printf '%s' "$body" | jq -r .tool)" >>"$HOME_DIR/deliveries.log"
-        printf '{"hookSpecificOutput":{"hookEventName":"PermissionRequest","decision":{"behavior":"deny","message":"Denied from your Agent Tracker dashboard","interrupt":false}}}\n'; return 0 ;;
+        jq -cn --arg m "${rsn:+Blocked by your Agent Tracker rule: $rsn}" '{hookSpecificOutput:{hookEventName:"PermissionRequest",decision:{behavior:"deny",message:(if $m == "" then "Denied from your Agent Tracker dashboard" else $m end),interrupt:false}}}'; return 0 ;;
       used|expired) break ;;
     esac
   done

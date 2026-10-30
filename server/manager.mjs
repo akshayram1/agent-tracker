@@ -1,0 +1,127 @@
+// The manager: your mode (off / suggest / auto), which built-in safe classes are on, your own rules,
+// and a log of what happened to every permission request. The judging itself lives in policy.mjs.
+import { basename } from 'node:path';
+import { classify, CLASSES, DEFAULT_CLASSES } from './policy.mjs';
+
+const MODES = new Set(['off', 'suggest', 'auto']);
+const MAX_RULES = 50;
+const err = (status, message) => Object.assign(new Error(message), { status });
+const clip = (s, n) => String(s ?? '').slice(0, n);
+const parse = (j) => { try { const v = JSON.parse(j || '{}'); return v && typeof v === 'object' ? v : {}; } catch { return {}; } };
+
+export class Manager {
+  constructor(db) { this.db = db; }
+
+  async settings(uid) {
+    const [r] = await this.db.query('SELECT mode, classes FROM manager_settings WHERE user_id = $1', [uid]);
+    const saved = parse(r?.classes);
+    const classes = {};
+    for (const k of Object.keys(CLASSES)) classes[k] = typeof saved[k] === 'boolean' ? saved[k] : DEFAULT_CLASSES[k];
+    return { mode: r?.mode || 'suggest', classes };
+  }
+
+  async setSettings(uid, { mode, classes }) {
+    const cur = await this.settings(uid);
+    if (mode !== undefined && !MODES.has(mode)) throw err(400, 'mode must be off, suggest or auto');
+    const next = { mode: mode ?? cur.mode, classes: { ...cur.classes } };
+    for (const [k, v] of Object.entries(classes || {})) {
+      if (!(k in CLASSES)) throw err(400, `unknown class ${k}`);
+      next.classes[k] = Boolean(v);
+    }
+    await this.db.query(
+      `INSERT INTO manager_settings (user_id, mode, classes) VALUES ($1, $2, $3)
+       ON CONFLICT (user_id) DO UPDATE SET mode = EXCLUDED.mode, classes = EXCLUDED.classes`,
+      [uid, next.mode, JSON.stringify(next.classes)]);
+    return next;
+  }
+
+  async rules(uid) {
+    return (await this.db.query(
+      'SELECT id, tool, kind, pattern, action, note, created_at FROM manager_rules WHERE user_id = $1 ORDER BY id', [uid]))
+      .map((r) => ({ id: Number(r.id), tool: r.tool, kind: r.kind, pattern: r.pattern, action: r.action, note: r.note || '', createdAt: r.created_at }));
+  }
+
+  async addRule(uid, { tool, kind, pattern, action, note }) {
+    const t = clip(tool, 60).trim(), p = clip(pattern, 200).trim();
+    if (!t) throw err(400, 'which tool? (or * for any)');
+    if (!['prefix', 'contains'].includes(kind)) throw err(400, 'kind must be prefix or contains');
+    if (!p) throw err(400, 'write the text to match');
+    if (!['allow', 'deny', 'ask'].includes(action)) throw err(400, 'action must be allow, deny or ask');
+    // an allow rule that matches almost everything would be a switch-off for all safety checks
+    if (action === 'allow' && (t === '*' || p.length < 3)) throw err(400, 'an allow rule needs a specific tool and at least 3 characters to match');
+    if ((await this.rules(uid)).length >= MAX_RULES) throw err(400, `at most ${MAX_RULES} rules`);
+    const [r] = await this.db.query(
+      'INSERT INTO manager_rules (user_id, tool, kind, pattern, action, note, created_at) VALUES ($1, $2, $3, $4, $5, $6, $7) RETURNING id',
+      [uid, t, kind, p, action, clip(note, 200).trim(), Date.now()]);
+    return { id: Number(r.id) };
+  }
+
+  async deleteRule(uid, id) {
+    const r = await this.db.query('DELETE FROM manager_rules WHERE id = $1 AND user_id = $2 RETURNING id', [id, uid]);
+    if (!r.length) throw err(404, 'no such rule');
+  }
+
+  /** Judge a request. mode 'off' skips judging so nothing about the request changes. */
+  async triage(uid, req) {
+    const { mode, classes } = await this.settings(uid);
+    if (mode === 'off') return { mode, off: true };
+    const verdict = classify(req, classes, await this.rules(uid));
+    return { mode, off: false, ...verdict };
+  }
+
+  async record(uid, { sessionId, agent, cwd, tool, detail, tri, decision, decidedBy, approvalId }) {
+    await this.db.query(
+      `INSERT INTO manager_log (user_id, at, session_id, agent, project, tool, detail, risk, suggestion, decision, decided_by, mode, reason, rule, approval_id)
+       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15)`,
+      [uid, Date.now(), sessionId, agent, basename(cwd || '') || 'session', clip(tool, 60), clip(detail, 400), tri?.risk || null,
+       tri ? (tri.verdict === 'allow' ? 'allow' : tri.verdict === 'deny' ? 'deny' : null) : null,
+       decision || null, decidedBy || null, tri?.mode || null, clip(tri?.reason, 200), tri?.rule || null, approvalId || null]);
+  }
+
+  /** A person (or the expiry) settled a request that was waiting. */
+  async settle(approvalId, decision, decidedBy) {
+    await this.db.query(
+      `UPDATE manager_log SET decision = $2, decided_by = $3 WHERE approval_id = $1 AND decided_by IS NULL`,
+      [approvalId, decision, decidedBy]);
+  }
+
+  async log(uid, limit = 50) {
+    return (await this.db.query(
+      `SELECT l.id, l.at, l.agent, l.project, l.tool, l.detail, l.risk, l.suggestion, l.decision, l.decided_by, l.mode, l.reason, l.rule, a.status AS astatus
+         FROM manager_log l LEFT JOIN approvals a ON a.id = l.approval_id
+        WHERE l.user_id = $1 ORDER BY l.id DESC LIMIT $2`, [uid, Math.min(Math.max(limit, 1), 200)]))
+      .map((r) => ({ id: Number(r.id), at: r.at, agent: r.agent, project: r.project, tool: r.tool, detail: r.detail, risk: r.risk,
+        suggestion: r.suggestion, decision: r.decision, mode: r.mode, reason: r.reason, rule: r.rule,
+        // nobody settled it and it is no longer waiting: it timed out or the turn moved on
+        decidedBy: r.decided_by || (r.astatus === 'pending' ? null : 'expired') }));
+  }
+
+  /** How much the rules took off your hands, and how often you agreed with what they suggested. */
+  async stats(uid, since) {
+    const [r] = await this.db.query(
+      `SELECT COUNT(*)::int AS total,
+              COUNT(*) FILTER (WHERE decided_by = 'auto')::int AS auto,
+              COUNT(*) FILTER (WHERE decided_by = 'you')::int AS you,
+              COUNT(*) FILTER (WHERE decided_by = 'you' AND suggestion IS NOT NULL)::int AS suggested,
+              COUNT(*) FILTER (WHERE decided_by = 'you' AND suggestion IS NOT NULL AND suggestion = decision)::int AS agreed,
+              COUNT(*) FILTER (WHERE risk = 'danger')::int AS risky
+         FROM manager_log WHERE user_id = $1 AND at >= $2`, [uid, since]);
+    return r;
+  }
+
+  /** "Stop auto-approving this": switch off the class, or delete the rule, that approved a logged request. */
+  async stop(uid, logId) {
+    const [row] = await this.db.query('SELECT rule FROM manager_log WHERE id = $1 AND user_id = $2', [logId, uid]);
+    if (!row) throw err(404, 'no such entry');
+    const [kind, name] = String(row.rule || '').split(':');
+    if (kind === 'class' && name in CLASSES) { await this.setSettings(uid, { classes: { [name]: false } }); return { stopped: `class:${name}` }; }
+    if (kind === 'custom') { await this.deleteRule(uid, Number(name)); return { stopped: `rule ${name}` }; }
+    throw err(400, 'that one was not approved by a rule');
+  }
+
+  async removeUser(q, uid) {
+    await q('DELETE FROM manager_log WHERE user_id = $1', [uid]);
+    await q('DELETE FROM manager_rules WHERE user_id = $1', [uid]);
+    await q('DELETE FROM manager_settings WHERE user_id = $1', [uid]);
+  }
+}

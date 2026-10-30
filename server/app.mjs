@@ -7,6 +7,8 @@ import { openDb } from './db.mjs';
 import { Tracker } from './tracker.mjs';
 import { Inbox } from './inbox.mjs';
 import { Approvals } from './approvals.mjs';
+import { Manager } from './manager.mjs';
+import { CLASSES } from './policy.mjs';
 import { Users, OWNER_ID, sha256, safeEqual } from './users.mjs';
 
 const root = join(dirname(fileURLToPath(import.meta.url)), '..');
@@ -115,7 +117,8 @@ export function createApp() {
     .then(async (db) => {
       const users = new Users(db, cfg);
       await users.ensureOwner();
-      return { tracker: new Tracker(db), users, inbox: new Inbox(db), approvals: new Approvals(db) };
+      const manager = new Manager(db);
+      return { tracker: new Tracker(db), users, inbox: new Inbox(db), approvals: new Approvals(db, manager), manager };
     })
     .catch((e) => { ready = undefined; throw e; }));
 
@@ -174,7 +177,7 @@ export function createApp() {
       }
 
       if (cfg.hosted && !cfg.ownerPassword) return send(res, 503, 'Set AGENT_TRACKER_PASSWORD to enable the dashboard.');
-      const { tracker, users, inbox, approvals } = await services();
+      const { tracker, users, inbox, approvals, manager } = await services();
 
       if (req.method === 'POST' && path === '/events') {
         const who = await tokenUser(req, users);
@@ -281,6 +284,19 @@ export function createApp() {
         if (req.method === 'GET' && path === '/api/approvals') return send(res, 200, await approvals.pending(me.id));
         if (req.method === 'GET' && path === '/api/approvals/watch') {
           return send(res, 200, await approvals.watch(me.id, url.searchParams.get('v') || '', (Number(url.searchParams.get('wait')) || 0) * 1000));
+        }
+        if (req.method === 'GET' && path === '/api/manager') {
+          const day = Date.now() - 86400_000;
+          return send(res, 200, { ...(await manager.settings(me.id)), classInfo: CLASSES, rules: await manager.rules(me.id), stats: await manager.stats(me.id, day) });
+        }
+        if (req.method === 'GET' && path === '/api/manager/log') return send(res, 200, await manager.log(me.id, Number(url.searchParams.get('limit')) || 50));
+        if (req.method === 'POST' && path === '/api/manager/settings') return send(res, 200, await manager.setSettings(me.id, await readJson(req)));
+        if (req.method === 'POST' && path === '/api/manager/rules') return send(res, 201, await manager.addRule(me.id, await readJson(req)));
+        if (req.method === 'POST' && path === '/api/manager/rules/delete') {
+          const { id } = await readJson(req); await manager.deleteRule(me.id, Number(id)); return send(res, 200, { ok: true });
+        }
+        if (req.method === 'POST' && path === '/api/manager/stop') {
+          const { id } = await readJson(req); return send(res, 200, await manager.stop(me.id, Number(id)));
         }
         if (req.method === 'GET' && path === '/api/approvals/rules') return send(res, 200, await approvals.rules(me.id));
         if (req.method === 'POST' && path === '/api/approvals/preapprove') {

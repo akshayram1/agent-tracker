@@ -125,6 +125,47 @@ const SCHEMA = `
     uses        INTEGER NOT NULL DEFAULT 0
   );
   CREATE INDEX IF NOT EXISTS approval_rules_lookup ON approval_rules(user_id, session_id, tool);
+
+  -- the manager: fixed rules that sort permission requests, your own rules, and a log of what happened to each request
+  ALTER TABLE approvals ADD COLUMN IF NOT EXISTS risk TEXT;
+  ALTER TABLE approvals ADD COLUMN IF NOT EXISTS suggestion TEXT;
+  ALTER TABLE approvals ADD COLUMN IF NOT EXISTS reason TEXT;
+  ALTER TABLE approvals ADD COLUMN IF NOT EXISTS auto BOOLEAN NOT NULL DEFAULT false;
+  CREATE TABLE IF NOT EXISTS manager_settings (
+    user_id  TEXT PRIMARY KEY,
+    mode     TEXT NOT NULL DEFAULT 'suggest',     -- off | suggest | auto
+    classes  TEXT NOT NULL DEFAULT '{}'           -- JSON: which built-in safe classes are switched on
+  );
+  CREATE TABLE IF NOT EXISTS manager_rules (
+    id          BIGSERIAL PRIMARY KEY,
+    user_id     TEXT NOT NULL,
+    tool        TEXT NOT NULL,
+    kind        TEXT NOT NULL,                    -- prefix | contains
+    pattern     TEXT NOT NULL,
+    action      TEXT NOT NULL,                    -- allow | deny | ask
+    note        TEXT,
+    created_at  BIGINT NOT NULL
+  );
+  CREATE TABLE IF NOT EXISTS manager_log (
+    id           BIGSERIAL PRIMARY KEY,
+    user_id      TEXT NOT NULL,
+    at           BIGINT NOT NULL,
+    session_id   TEXT,
+    agent        TEXT,
+    project      TEXT,
+    tool         TEXT,
+    detail       TEXT,
+    risk         TEXT,
+    suggestion   TEXT,                            -- what the rules recommended: allow | deny | null
+    decision     TEXT,                            -- allow | deny | null while still waiting
+    decided_by   TEXT,                            -- auto | you | ahead rule | expired | null
+    mode         TEXT,
+    reason       TEXT,
+    rule         TEXT,                            -- class:<name> | custom:<id> | null
+    approval_id  BIGINT
+  );
+  CREATE INDEX IF NOT EXISTS manager_log_user ON manager_log(user_id, at);
+  CREATE INDEX IF NOT EXISTS manager_log_approval ON manager_log(approval_id);
 `;
 
 const INT8 = 20;
