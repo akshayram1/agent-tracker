@@ -44,9 +44,11 @@ export class Inbox {
     const messages = await this.db.query(
       `SELECT id, role, text, at, question, status, note, mode FROM inbox
         WHERE user_id = $1 AND session_id = $2 ORDER BY at, id LIMIT 200`, [uid, session]);
-    const [s] = await this.db.query('SELECT agent, cwd FROM sessions WHERE id = $1 AND user_id = $2', [session, uid]);
+    const [s] = await this.db.query('SELECT agent, cwd, state, last_at FROM sessions WHERE id = $1 AND user_id = $2', [session, uid]);
     const agent = s?.agent || session.split(':')[1];
-    return { session, agent, project: basename(s?.cwd || '') || 'session', canReply: REPLY_AGENTS.has(agent), canLive: LIVE_AGENTS.has(agent), messages };
+    // working right now = running or waiting on you, and heard from in the last 10 minutes
+    const running = Boolean(s) && ['running', 'waiting'].includes(s.state) && Date.now() - s.last_at < 10 * 60_000;
+    return { session, agent, project: basename(s?.cwd || '') || 'session', canReply: REPLY_AGENTS.has(agent), canLive: LIVE_AGENTS.has(agent), running, messages };
   }
 
   async reply(uid, session, text, mode = 'background') {

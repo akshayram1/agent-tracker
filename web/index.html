@@ -232,6 +232,20 @@
     .ib-msgs { min-height: 280px; max-height: 52vh; }
   }
 
+
+  /* approvals popup */
+  #dlgApprove { width: min(640px, calc(100vw - 32px)); }
+  .ap-card { border: 1px solid var(--line); border-radius: 12px; padding: 14px; margin-top: 12px; background: var(--panel); }
+  .ap-card.live { border-color: color-mix(in srgb, var(--alert) 55%, var(--line)); background: color-mix(in srgb, var(--alert) 5%, var(--panel)); }
+  .ap-top { display: flex; align-items: center; gap: 9px; margin-bottom: 8px; }
+  .ap-tool { font-size: 11px; font-weight: 700; padding: 1px 8px; border-radius: 999px; border: 1px solid var(--line); color: var(--muted); }
+  .ap-cmd { background: #121110; color: #f3efe7; border-radius: 9px; padding: 10px 12px; font: 12.5px/1.55 ui-monospace, "SF Mono", Menlo, monospace;
+    white-space: pre-wrap; overflow-wrap: anywhere; max-height: 180px; overflow: auto; }
+  .ap-actions { display: flex; gap: 8px; margin-top: 12px; align-items: center; flex-wrap: wrap; }
+  .btn.ok { background: var(--ok); color: #fff; border-color: transparent; }
+  .btn.no { color: var(--alert); border-color: color-mix(in srgb, var(--alert) 45%, var(--line)); }
+  .ap-empty { padding: 26px 8px; text-align: center; color: var(--muted); }
+
   /* details popover */
   #detail { position: fixed; right: 22px; bottom: 22px; width: min(380px, calc(100vw - 32px)); padding: 16px 18px; z-index: 20; }
   #detail h3 { margin: 0 28px 10px 0; font-size: 14px; }
@@ -362,6 +376,12 @@
   </div>
 </dialog>
 
+<dialog id="dlgApprove" aria-labelledby="apT">
+  <div class="dlg-h"><h3 id="apT">Needs your approval</h3><button class="x" style="position:static" data-close aria-label="Close">×</button></div>
+  <div class="dlg-b"><div id="apBody"></div>
+    <div class="note">Approve and Deny reach the agent only while it is waiting on the dashboard (about 25 seconds after it asks, and only with replies on). After that, answer in the agent's own window.</div></div>
+</dialog>
+
 <dialog id="dlgUsage" aria-labelledby="dgT">
   <div class="dlg-h"><h3 id="dgT">Usage &amp; cost</h3><button class="x" style="position:static" data-close aria-label="Close">×</button></div>
   <div class="dlg-b">
@@ -472,7 +492,7 @@ function renderStats() {
   const active = turns.reduce((n, e) => n + Math.max(0, Math.min(+new Date(e.end), now) - Math.max(+new Date(e.start), +t0)), 0);
   const w0 = waiting[0];
   $('stats').innerHTML = `
-    <div class="stat ${waiting.length ? 'alert' : ''}" style="--c:var(--alert)"><div class="k">${ICONS.alert}Needs approval</div><div class="v">${waiting.length}</div>
+    <div class="stat click ${waiting.length ? 'alert' : ''}" style="--c:var(--alert)" id="needTile" role="button" tabindex="0" aria-label="Open approvals"><div class="k">${ICONS.alert}Needs approval</div><div class="v">${waiting.length}</div>
       <div class="s">${waiting.length ? esc(`${LABEL[w0.agent] || w0.agent} · ${w0.project}: ${w0.summary}`) : 'Nothing waiting on you'}</div></div>
     <div class="stat" style="--c:var(--ok)"><div class="k">${ICONS.run}Running now</div><div class="v">${running.length}</div>
       <div class="s">${running.length ? esc(running.map((s) => `${LABEL[s.agent] || s.agent} · ${s.project}`).join(', ')) : 'All agents idle'}</div></div>
@@ -483,9 +503,57 @@ function renderStats() {
     <div class="stat click" style="--c:var(--codex)" id="spendTile" role="button" tabindex="0" aria-label="Open usage and cost">
       <div class="k">${ICONS.coin}Spend today</div><div class="v">${fmtUsd(usageToday?.cost)}</div>
       <div class="s">${usageToday ? `${fmtTok(usageToday.tokens)} tokens · API-equivalent` : 'API-equivalent'}</div></div>`;
+  $('needTile').onclick = openApprovals;
+  $('needTile').onkeydown = (e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); openApprovals(); } };
   $('spendTile').onclick = () => openUsage(0);
   $('spendTile').onkeydown = (e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); openUsage(0); } };
 }
+
+/* ───────── approvals popup ───────── */
+let apTimer = null;
+async function openApprovals() {
+  menu.hidden = true;
+  if (!$('dlgApprove').open) $('dlgApprove').showModal();
+  await loadApprovals();
+  clearInterval(apTimer); apTimer = setInterval(loadApprovals, 2500);
+}
+$('dlgApprove').addEventListener('close', () => { clearInterval(apTimer); apTimer = null; });
+
+async function loadApprovals() {
+  let list = [];
+  try { list = await api('/api/approvals'); } catch (e) { if (e.message === 'login') return; }
+  const covered = new Set(list.map((a) => a.session));
+  // sessions that are blocked but not waiting on the dashboard (Codex, Cursor, or a hook that already gave up)
+  const others = sessions.filter((x) => x.state === 'waiting' && !covered.has(x.id));
+  const cards = list.map((a) => `
+    <div class="ap-card live">
+      <div class="ap-top"><span class="agi" style="background:var(--${agentClass(a.agent)})">${GLYPH[a.agent] || '•'}</span>
+        <div><b>${esc(LABEL[a.agent] || a.agent)} · ${esc(a.project)}</b><div class="sub">asked ${ago(a.at)}</div></div>
+        <span class="ap-tool" style="margin-left:auto">${esc(a.tool || 'tool')}</span></div>
+      <div class="ap-cmd">${esc(a.detail || '(no details)')}</div>
+      <div class="ap-actions">
+        <button class="btn ok" data-ap="${a.id}" data-d="allow">Approve</button>
+        <button class="btn no" data-ap="${a.id}" data-d="deny">Deny</button>
+        <span class="sub">The agent is waiting for this now.</span>
+      </div>
+    </div>`).concat(others.map((x) => `
+    <div class="ap-card">
+      <div class="ap-top"><span class="agi" style="background:var(--${agentClass(x.agent)})">${GLYPH[x.agent] || '•'}</span>
+        <div><b>${esc(LABEL[x.agent] || x.agent)} · ${esc(x.project)}</b><div class="sub">${ago(x.lastAt)}</div></div></div>
+      <div class="ap-cmd">${esc(x.summary || 'waiting for permission')}</div>
+      <div class="ap-actions"><span class="sub">Answer this one in the agent's own window: it isn't waiting on the dashboard.</span></div>
+    </div>`)).join('');
+  $('apBody').innerHTML = cards || '<div class="ap-empty"><b>Nothing is waiting on you.</b><br>When an agent asks for permission it shows up here.</div>';
+}
+$('apBody').addEventListener('click', async (e) => {
+  const b = e.target.closest('[data-ap]'); if (!b) return;
+  b.closest('.ap-actions').querySelectorAll('button').forEach((x) => { x.disabled = true; });
+  try {
+    await api('/api/approvals/decide', { method: 'POST', body: { id: Number(b.dataset.ap), decision: b.dataset.d } });
+    toast(b.dataset.d === 'allow' ? 'Approved' : 'Denied');
+  } catch (err) { if (err.message !== 'login') toast(err.message); }
+  await loadApprovals(); tick();
+});
 
 /* ───────── usage & cost ───────── */
 let usageDays = 0;
@@ -763,9 +831,19 @@ function statusLine(m) {
   const live = m.mode === 'live';
   if (m.status === 'sent') return `<span class="meta">${fmtTime(m.at)} · you, in the agent window</span>`;
   if (m.status === 'delivered') return `<span class="meta">${live ? 'Started in the live chat ✓' : 'Sent to the agent ✓'}</span>`;
-  if (m.status === 'failed') return `<span class="meta fail">Couldn't deliver: ${esc(m.note || 'unknown error')}</span>`;
+  if (m.status === 'failed') {
+    const tooLong = /too long/i.test(m.note || '');
+    return `<span class="meta fail">${tooLong
+      ? "This chat is too long to resume in the background (its open window shrinks it automatically, a background copy can't). Use Send to live chat, or start a new chat."
+      : `Couldn't deliver: ${esc(m.note || 'unknown error')}`}</span>`;
+  }
   if (m.status === 'delivering') return `<span class="meta">${live ? 'Starting in the live chat…' : 'Sending to the agent…'}</span>`;
-  if (live) return `<span class="meta">Queued for the live chat. It starts as the next task when the agent finishes what it is doing. <a data-bg="${m.id}">Send in background instead</a></span>`;
+  if (live) {
+    const idle = thread && !thread.running;
+    return `<span class="meta">${idle
+      ? "Queued, but this chat is idle: its window can only take it when it next runs, so give it anything to do there to start it."
+      : 'Queued for the live chat. It starts as the next task when the agent finishes what it is doing.'} <a data-bg="${m.id}">Send in background instead</a></span>`;
+  }
   const stale = Date.now() - m.at > 120000;
   return `<span class="meta">${stale ? "Your Mac hasn't picked this up. Is it on, and are replies enabled? Run <code>agent-cal.sh enable-replies</code>" : 'Waiting for your Mac to pick this up…'}</span>`;
 }

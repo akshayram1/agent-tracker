@@ -28,6 +28,23 @@ CODEX_EVENTS="SessionStart UserPromptSubmit PreToolUse PermissionRequest Stop Se
 GROK_EVENTS="SessionStart UserPromptSubmit PreToolUse Notification Stop SessionEnd"
 CURSOR_EVENTS="beforeSubmitPrompt beforeShellExecution afterFileEdit stop"
 
+
+# Load ~/.agent-tracker/config, but let a value set in the environment win over the file
+# (so AGENT_CAL_LIVE=off or AGENT_CAL_APPROVE_WAIT=5 on the command line really apply).
+load_conf() {
+  [ -f "$CONF" ] || return 0
+  local n
+  for n in URL TOKEN SEND_PROMPT SEND_OUTPUT REPLIES LIVE LIVE_WAIT APPROVE APPROVE_WAIT; do
+    eval "if [ -n \"\${AGENT_CAL_$n+x}\" ]; then _env_$n=\"\$AGENT_CAL_$n\"; _hasenv_$n=1; else _hasenv_$n=; fi"
+  done
+  # shellcheck disable=SC1090
+  . "$CONF"
+  for n in URL TOKEN SEND_PROMPT SEND_OUTPUT REPLIES LIVE LIVE_WAIT APPROVE APPROVE_WAIT; do
+    eval "[ -n \"\$_hasenv_$n\" ] && AGENT_CAL_$n=\"\$_env_$n\""
+  done
+  return 0
+}
+
 # ───────────────────────────── event mode ─────────────────────────────
 
 # Reduce a hook payload to an allowlist of short, redacted fields. Nothing else leaves the machine.
@@ -78,7 +95,7 @@ cmd_event() {
   # Codex's `notify` passes the JSON as an argument instead of stdin
   if [ -n "${2:-}" ]; then input="$2"; else input="$(cat)"; fi
   # shellcheck disable=SC1090
-  [ -f "$CONF" ] && . "$CONF"
+  load_conf
   command -v jq >/dev/null 2>&1 || exit 0
   # AGENT_CAL_DEBUG=1 records only which fields each hook delivers (names, never content)
   if [ -n "${AGENT_CAL_DEBUG:-}" ]; then
@@ -149,6 +166,9 @@ cmd_event() {
 
   if [ "$agent:$lower" = claude:stop ]; then
     live_reply claude "$(printf '%s' "$payload" | jq -r '.session')" "$final" && exit 0
+  fi
+  if [ "$agent:$lower" = claude:permissionrequest ]; then
+    approval_wait "$(printf '%s' "$payload" | jq -r '.session')" "$input" && exit 0
   fi
 
   respond "$agent" "$lower"
@@ -274,7 +294,7 @@ codex_sync_file() {   # $1 = rollout file; advances the per-file line cursor onl
 }
 
 cmd_codex_sync() {
-  [ -f "$CONF" ] && . "$CONF"
+  load_conf
   command -v jq >/dev/null 2>&1 || exit 0
   local root="${AGENT_CAL_CODEX_SESSIONS:-$HOME/.codex/sessions}" hours="${AGENT_CAL_SYNC_HOURS:-24}"
   [ -d "$root" ] || exit 0
@@ -380,7 +400,7 @@ deliver_one() {   # one queued reply as a JSON object
 }
 
 cmd_deliver() {
-  [ -f "$CONF" ] && . "$CONF"
+  load_conf
   [ "${AGENT_CAL_REPLIES:-0}" = 1 ] || exit 0
   command -v jq >/dev/null 2>&1 || exit 0
   mkdir -p "$HOME_DIR"
@@ -451,6 +471,51 @@ live_reply() {   # agent native-session final-text
   return 1
 }
 
+
+# Approve from the dashboard: when Claude Code is about to ask for permission, the PermissionRequest hook files the request
+# on the hub and waits a short while for Approve or Deny. It answers with Claude's documented decision JSON; if nobody
+# answers in time it prints nothing, so Claude Code's own prompt takes over exactly as before.
+#   AGENT_CAL_APPROVE=on|off            (default on; needs AGENT_CAL_REPLIES=1 like every remote control)
+#   AGENT_CAL_APPROVE_WAIT=<seconds>    (default 25, at most 80; the PermissionRequest hook timeout is 90)
+# Claude's own deny rules still apply: an "allow" from here never overrides a matching deny rule.
+hub_post() {   # path json
+  curl -sS -f -m 10 -X POST "${AGENT_CAL_URL:-$DEFAULT_URL}$1" -H "authorization: Bearer ${AGENT_CAL_TOKEN:-}" \
+    -H 'content-type: application/json' --data "$2" 2>/dev/null
+}
+
+approval_wait() {   # native-session input-json
+  [ "${AGENT_CAL_REPLIES:-0}" = 1 ] || return 1
+  [ "${AGENT_CAL_APPROVE:-on}" != off ] || return 1
+  local wait="${AGENT_CAL_APPROVE_WAIT:-25}" body r id st end
+  case "$wait" in ''|*[!0-9]*) wait=25 ;; esac
+  [ "$wait" -le 80 ] || wait=80
+  # the full command (not the 140-char timeline summary) so you know exactly what you are approving
+  body="$(printf '%s' "$2" | jq -c --arg s "$1" "$JQ_DEFS"'{
+      agent: "claude", session: $s, tool: (.tool_name // "" | tostring),
+      detail: ((.tool_input.command // .tool_input.file_path // .tool_input.path // .tool_input.url // .tool_input.pattern // (.tool_input | tojson) // "") | keep(1200))}' 2>/dev/null)" || return 1
+  r="$(hub_post /api/approvals/request "$body")" || return 1
+  id="$(jq -r '.id // empty' <<<"$r" 2>/dev/null)"
+  [ -n "$id" ] || return 1
+  end=$(( $(date +%s) + wait ))
+  while [ "$(date +%s)" -lt "$end" ]; do
+    sleep 2
+    st="$(hub_get "/api/approvals/status/$id" 2>/dev/null | jq -r '.status // empty' 2>/dev/null)"
+    case "$st" in
+      allowed)
+        hub_post /api/approvals/finish "{\"id\":$id,\"status\":\"used\"}" >/dev/null
+        mkdir -p "$HOME_DIR"; printf '%s\tclaude\t%s\tapproved: %s\n' "$(date '+%F %T')" "$1" "$(printf '%s' "$body" | jq -r .tool)" >>"$HOME_DIR/deliveries.log"
+        printf '{"hookSpecificOutput":{"hookEventName":"PermissionRequest","decision":{"behavior":"allow"}}}\n'; return 0 ;;
+      denied)
+        hub_post /api/approvals/finish "{\"id\":$id,\"status\":\"used\"}" >/dev/null
+        mkdir -p "$HOME_DIR"; printf '%s\tclaude\t%s\tdenied: %s\n' "$(date '+%F %T')" "$1" "$(printf '%s' "$body" | jq -r .tool)" >>"$HOME_DIR/deliveries.log"
+        printf '{"hookSpecificOutput":{"hookEventName":"PermissionRequest","decision":{"behavior":"deny","message":"Denied from your Agent Tracker dashboard","interrupt":false}}}\n'; return 0 ;;
+      used|expired) break ;;
+    esac
+  done
+  hub_post /api/approvals/finish "{\"id\":$id,\"status\":\"expired\"}" >/dev/null
+  return 1
+}
+
 # Cursor's before* hooks must answer; everything else stays silent.
 respond() {
   if [ "$1" = "cursor" ]; then
@@ -479,13 +544,13 @@ merge_hooks() {
   if [ -f "$file" ]; then cur="$(cat "$file")"; else cur='{}'; fi
   printf '%s' "$cur" | jq -e . >/dev/null 2>&1 || { say "  ! $file is not valid JSON, skipping"; return 1; }
   if [ "$style" = claude ]; then
-    # Claude Code's Stop hook can wait up to 80s for an inbox reply, so it gets a 90s timeout (others use the default)
+    # Claude Code's Stop and PermissionRequest hooks can wait up to 80s (inbox reply / dashboard approval): 90s timeout, others default
     out="$(printf '%s' "$cur" | jq --arg cmd "$cmd" --arg mark "$MARK" --arg evs "$events" --arg agent "$agent" '
       .hooks //= {} |
       reduce ($evs | split(" "))[] as $e (.;
         .hooks[$e] = ((.hooks[$e] // [])
           | map(select(((.hooks // []) | any((.command // "") | contains($mark))) | not))
-          + [{hooks: [{type: "command", command: $cmd} + (if $e == "Stop" and $agent == "claude" then {timeout: 90} else {} end)]}]))')"
+          + [{hooks: [{type: "command", command: $cmd} + (if ($e == "Stop" or $e == "PermissionRequest") and $agent == "claude" then {timeout: 90} else {} end)]}]))')"
   else
     out="$(printf '%s' "$cur" | jq --arg cmd "$cmd" --arg mark "$MARK" --arg evs "$events" '
       .version //= 1 | .hooks //= {} |
@@ -547,6 +612,8 @@ save_config() {   # $1 url  $2 token
     printf 'AGENT_CAL_REPLIES=%q\n' "${AGENT_CAL_REPLIES:-0}"
     printf 'AGENT_CAL_LIVE=%q\n' "${AGENT_CAL_LIVE:-question}"
     printf 'AGENT_CAL_LIVE_WAIT=%q\n' "${AGENT_CAL_LIVE_WAIT:-45}"
+    printf 'AGENT_CAL_APPROVE=%q\n' "${AGENT_CAL_APPROVE:-on}"
+    printf 'AGENT_CAL_APPROVE_WAIT=%q\n' "${AGENT_CAL_APPROVE_WAIT:-25}"
   } >"$CONF"
   chmod 600 "$CONF"
   say "  + saved $CONF"
@@ -590,7 +657,7 @@ cmd_setup() {
   say "  Codex:       $([ $have_codex  = 1 ] && echo found || echo not found)"
   say "  Grok Build:  $([ $have_grok   = 1 ] && echo found || echo not found)"
 
-  [ -f "$CONF" ] && . "$CONF"
+  load_conf
   if [ $have_url = 0 ]; then
     if [ "$YES" = 1 ]; then url="${AGENT_CAL_URL:-$DEFAULT_URL}"
     else read -r -p "Hub URL [${AGENT_CAL_URL:-$DEFAULT_URL}]: " url </dev/tty || url=""; url="${url:-${AGENT_CAL_URL:-$DEFAULT_URL}}"; fi
@@ -646,7 +713,7 @@ cmd_uninstall() {
 }
 
 cmd_status() {
-  [ -f "$CONF" ] && . "$CONF"
+  load_conf
   say "hub:    ${AGENT_CAL_URL:-$DEFAULT_URL}   token: $([ -n "${AGENT_CAL_TOKEN:-}" ] && echo set || echo none)"
   for f in "$CLAUDE_FILE" "$CODEX_FILE" "$CURSOR_FILE" "$GROK_FILE"; do
     if [ -f "$f" ] && grep -q "$MARK" "$f"; then say "hooks:  installed in $f"; else say "hooks:  not installed in $f"; fi
@@ -658,7 +725,7 @@ cmd_status() {
 }
 
 cmd_test() {
-  [ -f "$CONF" ] && . "$CONF"
+  load_conf
   local p
   p="$(jq -cn --argjson ts "$(($(date +%s) * 1000))" --arg cwd "$PWD" \
     '{agent:"claude",hook:"UserPromptSubmit",session:"agent-cal-test",cwd:$cwd,prompt:"agent-cal.sh test",ts:$ts}')"

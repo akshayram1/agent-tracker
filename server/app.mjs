@@ -6,6 +6,7 @@ import { createHmac } from 'node:crypto';
 import { openDb } from './db.mjs';
 import { Tracker } from './tracker.mjs';
 import { Inbox } from './inbox.mjs';
+import { Approvals } from './approvals.mjs';
 import { Users, OWNER_ID, sha256, safeEqual } from './users.mjs';
 
 const root = join(dirname(fileURLToPath(import.meta.url)), '..');
@@ -114,7 +115,7 @@ export function createApp() {
     .then(async (db) => {
       const users = new Users(db, cfg);
       await users.ensureOwner();
-      return { tracker: new Tracker(db), users, inbox: new Inbox(db) };
+      return { tracker: new Tracker(db), users, inbox: new Inbox(db), approvals: new Approvals(db) };
     })
     .catch((e) => { ready = undefined; throw e; }));
 
@@ -173,7 +174,7 @@ export function createApp() {
       }
 
       if (cfg.hosted && !cfg.ownerPassword) return send(res, 503, 'Set AGENT_TRACKER_PASSWORD to enable the dashboard.');
-      const { tracker, users, inbox } = await services();
+      const { tracker, users, inbox, approvals } = await services();
 
       if (req.method === 'POST' && path === '/events') {
         const who = await tokenUser(req, users);
@@ -221,6 +222,24 @@ export function createApp() {
         const agent = url.searchParams.get('agent') || '', native = url.searchParams.get('session') || '';
         return send(res, 200, await inbox.liveClaim(who.id, `${who.id}:${agent}:${native}`));
       }
+      // the agent's PermissionRequest hook (Bearer): file a request, poll for your answer, report how it ended
+      if (path === '/api/approvals/request' && req.method === 'POST') {
+        const who = await tokenUser(req, users);
+        if (!who) return send(res, 401, { error: 'bad token' });
+        return send(res, 200, await approvals.request(who.id, await readJson(req)));
+      }
+      if (path.startsWith('/api/approvals/status/') && req.method === 'GET') {
+        const who = await tokenUser(req, users);
+        if (!who) return send(res, 401, { error: 'bad token' });
+        return send(res, 200, await approvals.status(who.id, Number(path.split('/').pop())));
+      }
+      if (path === '/api/approvals/finish' && req.method === 'POST') {
+        const who = await tokenUser(req, users);
+        if (!who) return send(res, 401, { error: 'bad token' });
+        const { id, status } = await readJson(req);
+        await approvals.finish(who.id, Number(id), status);
+        return send(res, 200, { ok: true });
+      }
       if (path === '/api/replies/ack' && req.method === 'POST') {
         const who = await tokenUser(req, users);
         if (!who) return send(res, 401, { error: 'bad token' });
@@ -257,6 +276,12 @@ export function createApp() {
         if (req.method === 'GET' && path === '/api/usage') {
           const since = Date.parse(url.searchParams.get('start') || '') || Date.now() - 86400_000;
           return send(res, 200, await tracker.usage(me.id, since));
+        }
+        if (req.method === 'GET' && path === '/api/approvals') return send(res, 200, await approvals.pending(me.id));
+        if (req.method === 'POST' && path === '/api/approvals/decide') {
+          const { id, decision } = await readJson(req);
+          await approvals.decide(me.id, Number(id), decision);
+          return send(res, 200, { ok: true });
         }
         if (req.method === 'GET' && path === '/api/inbox') return send(res, 200, await inbox.threads(me.id));
         if (req.method === 'GET' && path === '/api/inbox/thread') {

@@ -82,7 +82,7 @@ bin/agent-cal.sh setup             # install (backs up each config first)
 npm install
 npm start          # http://127.0.0.1:4577, data in ./data/pglite, no login
 npm run demo       # seed a sample day
-npm test           # 112 end-to-end checks (server, hooks, usage, auth, multi-user, installer)
+npm test           # 128 end-to-end checks (server, hooks, usage, auth, multi-user, installer)
 ```
 
 If `DATABASE_URL` is exported in your shell, `npm start` uses that database. Run `unset DATABASE_URL` first to stay local. The test suite unsets it for you.
@@ -118,6 +118,16 @@ What to know:
 - It resumes the session in the background. A terminal or desktop window already open on that session won't show the turn live, so reply when the agent is idle. Deliveries are logged in `~/.agent-tracker/deliveries.log`.
 - Cursor and Grok sessions can't be resumed from outside, so their threads are read-only. Set `AGENT_CAL_SEND_OUTPUT=0` in `~/.agent-tracker/config` to stop sending agent messages.
 - With several Macs on one account, enable replies on the one that runs the agents.
+
+## Approve from the dashboard
+
+Click the **Needs approval** tile to open a popup listing every agent that is blocked on a permission prompt: which agent and project, the tool, and the full command (secrets redacted). For Claude Code, **Approve** and **Deny** answer the agent:
+
+- Claude's `PermissionRequest` hook files the request on the hub and waits (25 s by default) for your button. It answers with Claude's documented decision JSON, so the command runs or is refused.
+- If you don't answer in time, the hook prints nothing and Claude Code asks you in its own window exactly as before. Claude's deny rules still win: an Approve here never overrides them.
+- Needs replies on (same switch as the inbox). Turn just this off with `AGENT_CAL_APPROVE=off`; change the wait with `AGENT_CAL_APPROVE_WAIT=<seconds>` (max 80). The agent's own prompt may only appear after the hook has waited, so keep the wait short if you mostly answer at the keyboard.
+- Codex, Cursor and Grok approvals are listed but read-only: answer them in the agent's window.
+- Settings in `~/.agent-tracker/config` can be overridden for one run with an environment variable, e.g. `AGENT_CAL_LIVE=off`.
 
 ## How it works
 

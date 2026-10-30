@@ -96,6 +96,20 @@ const SCHEMA = `
   -- how a reply is delivered: 'background' resumes a hidden copy of the session now; 'live' waits for the agent's own
   -- window to stop and then becomes its next instruction (Claude Code's Stop hook picks it up)
   ALTER TABLE inbox ADD COLUMN IF NOT EXISTS mode TEXT NOT NULL DEFAULT 'background';
+
+  -- permission prompts an agent is blocked on. The agent's PermissionRequest hook files one and waits for you to
+  -- press Approve or Deny in the dashboard; if you don't in time, the agent's own prompt takes over.
+  CREATE TABLE IF NOT EXISTS approvals (
+    id          BIGSERIAL PRIMARY KEY,
+    user_id     TEXT NOT NULL,
+    session_id  TEXT NOT NULL,
+    tool        TEXT,
+    detail      TEXT,
+    at          BIGINT NOT NULL,
+    status      TEXT NOT NULL DEFAULT 'pending',   -- pending | allowed | denied | used | expired
+    decided_at  BIGINT
+  );
+  CREATE INDEX IF NOT EXISTS approvals_user ON approvals(user_id, status, at);
 `;
 
 const INT8 = 20;

@@ -25,6 +25,7 @@ A="$AGENT_CAL_HOME/agent-cal.sh"
 echo "setup"
 check "claude hook installed"        "grep -q agent-cal.sh '$TMP/claude.json'"
 check "Claude's Stop hook gets a 90s timeout (it may wait for a reply)" "jq -e '[.hooks.Stop[].hooks[] | select(.command | contains(\"agent-cal.sh\")) | .timeout] | any(. == 90)' '$TMP/claude.json' >/dev/null"
+check "PermissionRequest gets a 90s timeout too (it may wait for an approval)" "jq -e '[.hooks.PermissionRequest[].hooks[] | select(.command | contains(\"agent-cal.sh\")) | .timeout] | any(. == 90)' '$TMP/claude.json' >/dev/null"
 check "grok hooks file created under GROK_HOME" "jq -e '.hooks.PreToolUse[0].hooks[0].command | endswith(\"event grok\")' '$TMP/grok/hooks/agent-tracker.json' >/dev/null"
 check "codex is tracked by log sync, not hooks" "[ ! -s '$TMP/codex.json' ] || ! grep -q agent-cal.sh '$TMP/codex.json'"
 check "existing hook kept"           "jq -e '.hooks.Stop[0].hooks[0].command == \"keep-me\"' '$TMP/claude.json' >/dev/null"
@@ -293,6 +294,47 @@ check "a prompt delivered by the inbox is not duplicated" "echo '$PT' | jq -e '[
 check "typed prompts are never handed to a Mac as replies" "[ \"\$(curl -s -H 'authorization: Bearer tok' localhost:$PORT/api/replies/pending | jq 'map(select(.session==\"ps1\")) | length')\" = 0 ]"
 check "codex log reader also brings in your prompts" "curl -s -u x:pw 'localhost:$PORT/api/inbox/thread?session=owner:codex:$UUID&read=0' | jq -e '[.messages[] | select(.role==\"user\" and .status==\"sent\")] | length >= 3' >/dev/null"
 check "no secret from a codex prompt reaches the inbox" "! curl -s -u x:pw 'localhost:$PORT/api/inbox/thread?session=owner:codex:$UUID&read=0' | grep -q SECRET999"
+
+echo "approvals from the dashboard"
+"$A" enable-replies --yes >/dev/null
+perm() { jq -cn --arg s "$1" --arg c "$2" '{hook_event_name:"PermissionRequest",session_id:$s,cwd:"/w/ap",tool_name:"Bash",tool_input:{command:$c,description:"test"}}'; }
+wait_pending() { for _ in $(seq 1 30); do AID="$(curl -s -u x:pw localhost:$PORT/api/approvals | jq -r '.[0].id // empty')"; [ -n "$AID" ] && return 0; sleep 0.5; done; return 1; }
+
+( perm ap1 "rm -rf build && curl -H 'Authorization: Bearer abcdefghijklmnop123' x token=SECRET444" | AGENT_CAL_APPROVE_WAIT=25 "$A" event claude >"$TMP/ap1.out" ) &
+AP=$!; wait_pending
+LISTED="$(curl -s -u x:pw localhost:$PORT/api/approvals)"
+check "a permission request is listed with its tool and the full command" "echo '$LISTED' | jq -e '.[0].tool == \"Bash\" and (.[0].detail | contains(\"rm -rf build\")) and .[0].agent == \"claude\"' >/dev/null"
+check "secrets in the command are redacted"       "! echo '$LISTED' | grep -q -e SECRET444 -e abcdefghijklmnop123"
+check "another user cannot see or decide it"      "[ \"\$(curl -s -b '$TMP/jar2' localhost:$PORT/api/approvals 2>/dev/null)\" != \"\$(echo '$LISTED')\" ]"
+check "a bad decision is rejected"                "[ \$(curl -s -o /dev/null -w '%{http_code}' -u x:pw -X POST localhost:$PORT/api/approvals/decide -H 'content-type: application/json' -d \"{\\\"id\\\":$AID,\\\"decision\\\":\\\"maybe\\\"}\") = 400 ]"
+api_post /api/approvals/decide "{\"id\":$AID,\"decision\":\"allow\"}" >/dev/null
+wait $AP
+check "Approve reaches the hook as Claude's documented allow decision" "jq -e '.hookSpecificOutput.hookEventName == \"PermissionRequest\" and .hookSpecificOutput.decision.behavior == \"allow\"' '$TMP/ap1.out' >/dev/null"
+check "the answered request leaves the list"      "[ \"\$(curl -s -u x:pw localhost:$PORT/api/approvals | jq length)\" = 0 ]"
+check "an answered request cannot be answered twice" "[ \$(curl -s -o /dev/null -w '%{http_code}' -u x:pw -X POST localhost:$PORT/api/approvals/decide -H 'content-type: application/json' -d \"{\\\"id\\\":$AID,\\\"decision\\\":\\\"deny\\\"}\") = 404 ]"
+
+( perm ap2 "git push --force" | AGENT_CAL_APPROVE_WAIT=25 "$A" event claude >"$TMP/ap2.out" ) &
+AP=$!; wait_pending
+api_post /api/approvals/decide "{\"id\":$AID,\"decision\":\"deny\"}" >/dev/null
+wait $AP
+check "Deny reaches the hook as a deny decision with a reason" "jq -e '.hookSpecificOutput.decision.behavior == \"deny\" and (.hookSpecificOutput.decision.message | length > 0)' '$TMP/ap2.out' >/dev/null"
+
+t0=$(date +%s); out="$(perm ap3 "ls" | AGENT_CAL_APPROVE_WAIT=3 "$A" event claude)"; dt=$(( $(date +%s) - t0 ))
+check "if nobody answers the hook prints nothing, so Claude's own prompt takes over" "[ -z \"\$out\" ] && [ $dt -ge 2 ] && [ $dt -le 9 ]"
+check "an unanswered request expires and cannot be answered later" "[ \"\$(curl -s -u x:pw localhost:$PORT/api/approvals | jq length)\" = 0 ]"
+t0=$(date +%s); out="$(perm ap4 "ls" | AGENT_CAL_APPROVE=off AGENT_CAL_APPROVE_WAIT=20 "$A" event claude)"; dt=$(( $(date +%s) - t0 ))
+check "AGENT_CAL_APPROVE=off never waits"         "[ -z \"\$out\" ] && [ $dt -le 4 ]"
+"$A" disable-replies >/dev/null
+t0=$(date +%s); out="$(perm ap5 "ls" | AGENT_CAL_APPROVE_WAIT=20 "$A" event claude)"; dt=$(( $(date +%s) - t0 ))
+check "with replies off it never waits and files nothing" "[ -z \"\$out\" ] && [ $dt -le 4 ] && [ \"\$(curl -s -u x:pw localhost:$PORT/api/approvals | jq length)\" = 0 ]"
+check "approval endpoints need the Bearer token"  "[ \$(curl -s -o /dev/null -w '%{http_code}' -X POST localhost:$PORT/api/approvals/request -H 'content-type: application/json' -d '{}') = 401 ]"
+
+echo "thread knows whether the agent is working"
+post_ev '{"agent":"claude","hook":"PreToolUse","session":"wk1","cwd":"/w/wk","tool":"Bash","detail":"ls"}'
+post_ev '{"agent":"claude","hook":"Stop","session":"wk2","cwd":"/w/wk","final":"Finished."}'
+sleep 1
+check "a working agent is reported as running"    "curl -s -u x:pw 'localhost:$PORT/api/inbox/thread?session=owner:claude:wk1&read=0' | jq -e '.running == true' >/dev/null"
+check "an idle agent is not"                      "curl -s -u x:pw 'localhost:$PORT/api/inbox/thread?session=owner:claude:wk2&read=0' | jq -e '.running == false' >/dev/null"
 
 echo "multi-user"
 ADD="$(curl -s -u x:pw -X POST localhost:$PORT/api/users -H 'content-type: application/json' -d '{"name":"Investor Demo"}')"
