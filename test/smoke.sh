@@ -233,7 +233,7 @@ export AGENT_CAL_DELIVER_PATH="$TMP/bin:$PATH" AGENT_CAL_CLAUDE_PROJECTS="$TMP/c
 ( echo '{"hook_event_name":"Stop","session_id":"lv1","cwd":"/w/lv","last_assistant_message":"Shall I continue?"}' | AGENT_CAL_LIVE_WAIT=25 "$A" event claude >"$TMP/live1.out" ) &
 LP=$!
 sleep 3
-api_post /api/inbox/reply '{"session":"owner:claude:lv1","text":"yes, continue please"}' >/dev/null
+api_post /api/inbox/reply '{"session":"owner:claude:lv1","text":"yes, continue please","mode":"live"}' >/dev/null
 wait $LP
 "$A" deliver; sleep 1.5
 check "a reply sent while the hook waits comes back as a Stop 'block' decision" "jq -e '.decision == \"block\" and (.reason | contains(\"[Reply from your Agent Tracker inbox] yes, continue please\"))' '$TMP/live1.out' >/dev/null"
@@ -246,16 +246,35 @@ check "a result that is not a question does not wait" "[ -z \"\$out\" ] && [ $dt
 t0=$(date +%s); out="$(echo '{"hook_event_name":"Stop","session_id":"lv4","cwd":"/w/lv","last_assistant_message":"Shall I go on?"}' | AGENT_CAL_HEADLESS=1 AGENT_CAL_LIVE_WAIT=25 "$A" event claude)"; dt=$(( $(date +%s) - t0 ))
 check "the headless background run never waits"    "[ -z \"\$out\" ] && [ $dt -le 4 ]"
 
-# while a Stop hook is polling, the background delivery must leave that session's replies alone
+# the two modes never cross: the background job leaves live messages alone, the Stop hook leaves background ones alone
 post_ev '{"agent":"claude","hook":"Stop","session":"lv2","cwd":"/w/lv2","final":"Which one?"}'
-curl -s -H 'authorization: Bearer tok' "localhost:$PORT/api/replies/live?agent=claude&session=lv2" >/dev/null
-api_post /api/inbox/reply '{"session":"owner:claude:lv2","text":"take the second"}' >/dev/null
 touch "$TMP/cproj/x/lv2.jsonl"
+api_post /api/inbox/reply '{"session":"owner:claude:lv2","text":"take the second","mode":"live"}' >/dev/null
 "$A" deliver; sleep 1.5
-check "background delivery skips a session with a waiting hook" "! grep -q 'take the second' '$TMP/claude.calls'"
-check "the reply is still waiting for the hook"    "curl -s -u x:pw 'localhost:$PORT/api/inbox/thread?session=owner:claude:lv2&read=0' | jq -e '[.messages[]|select(.role==\"user\")][0].status == \"pending\"' >/dev/null"
-check "the hook's next poll receives it"           "curl -s -H 'authorization: Bearer tok' 'localhost:$PORT/api/replies/live?agent=claude&session=lv2' | jq -e '.text == \"take the second\"' >/dev/null"
+check "background delivery never takes a live-chat message"  "! grep -q 'take the second' '$TMP/claude.calls'"
+check "the live-chat message stays queued"         "curl -s -u x:pw 'localhost:$PORT/api/inbox/thread?session=owner:claude:lv2&read=0' | jq -e '[.messages[]|select(.role==\"user\")][0] | .status == \"pending\" and .mode == \"live\"' >/dev/null"
+check "the Stop hook's poll receives it"            "curl -s -H 'authorization: Bearer tok' 'localhost:$PORT/api/replies/live?agent=claude&session=lv2' | jq -e '.text == \"take the second\"' >/dev/null"
+api_post /api/inbox/reply '{"session":"owner:claude:lv2","text":"background only"}' >/dev/null
+check "the Stop hook never takes a background message"      "[ \"\$(curl -s -H 'authorization: Bearer tok' 'localhost:$PORT/api/replies/live?agent=claude&session=lv2')\" = '{}' ]"
 check "live endpoint needs the Bearer token"       "[ \$(code 'localhost:$PORT/api/replies/live?agent=claude&session=lv2') = 401 ]"
+
+# a message queued for the live chat starts as the next task the moment the agent stops: no waiting, no question needed
+post_ev '{"agent":"claude","hook":"Stop","session":"lv6","cwd":"/w/lv6","final":"First task finished."}'
+api_post /api/inbox/reply '{"session":"owner:claude:lv6","text":"next task: add tests","mode":"live"}' >/dev/null
+t0=$(date +%s); out="$(echo '{"hook_event_name":"Stop","session_id":"lv6","cwd":"/w/lv6","last_assistant_message":"Second task finished."}' | "$A" event claude)"; dt=$(( $(date +%s) - t0 ))
+check "a queued live message is delivered at the next Stop, at once" "echo '$out' | jq -e '.decision == \"block\" and (.reason | contains(\"next task: add tests\"))' >/dev/null && [ $dt -le 5 ]"
+check "it shows as started in the live chat"       "curl -s -u x:pw 'localhost:$PORT/api/inbox/thread?session=owner:claude:lv6&read=0' | jq -e '[.messages[]|select(.role==\"user\")][0] | .status == \"delivered\" and .mode == \"live\"' >/dev/null"
+
+# API rules
+check "live mode is rejected for Codex sessions"   "[ \$(curl -s -o /dev/null -w '%{http_code}' -u x:pw -X POST localhost:$PORT/api/inbox/reply -H 'content-type: application/json' -d '{\"session\":\"owner:codex:$UUID\",\"text\":\"x\",\"mode\":\"live\"}') = 400 ]"
+check "an unknown mode is rejected"                "[ \$(curl -s -o /dev/null -w '%{http_code}' -u x:pw -X POST localhost:$PORT/api/inbox/reply -H 'content-type: application/json' -d '{\"session\":\"owner:claude:lv2\",\"text\":\"x\",\"mode\":\"sideways\"}') = 400 ]"
+post_ev '{"agent":"claude","hook":"Stop","session":"lv7","cwd":"/w/lv7","final":"Idle."}'
+touch "$TMP/cproj/x/lv7.jsonl"
+LID="$(api_post /api/inbox/reply '{"session":"owner:claude:lv7","text":"actually do it now","mode":"live"}' | jq -r .id)"
+api_post /api/inbox/background "{\"id\":$LID}" >/dev/null
+"$A" deliver; sleep 2
+check "a queued live message can be switched to background and is then delivered" "grep -q 'actually do it now' '$TMP/claude.calls'"
+check "a message that already started cannot be switched" "[ \$(curl -s -o /dev/null -w '%{http_code}' -u x:pw -X POST localhost:$PORT/api/inbox/background -H 'content-type: application/json' -d \"{\\\"id\\\":$LID}\") = 404 ]"
 
 "$A" disable-replies >/dev/null
 t0=$(date +%s); out="$(echo '{"hook_event_name":"Stop","session_id":"lv5","cwd":"/w/lv","last_assistant_message":"Shall I go on?"}' | AGENT_CAL_LIVE_WAIT=25 "$A" event claude)"; dt=$(( $(date +%s) - t0 ))

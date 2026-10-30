@@ -82,7 +82,7 @@ bin/agent-cal.sh setup             # install (backs up each config first)
 npm install
 npm start          # http://127.0.0.1:4577, data in ./data/pglite, no login
 npm run demo       # seed a sample day
-npm test           # 105 end-to-end checks (server, hooks, usage, auth, multi-user, installer)
+npm test           # 112 end-to-end checks (server, hooks, usage, auth, multi-user, installer)
 ```
 
 If `DATABASE_URL` is exported in your shell, `npm start` uses that database. Run `unset DATABASE_URL` first to stay local. The test suite unsets it for you.
@@ -99,7 +99,11 @@ When Claude Code or Codex stops, its **last message** (a question, or the end re
 
 The thread shows **both sides**: what the agent said, what you typed in the agent's own window (marked "you, in the agent window"), and what you answered from the inbox.
 
-**Live reply (Claude Code).** When an agent stops on a question, its Stop hook waits up to 45 s for your answer. If you reply in that time, the answer is handed to the agent *inside its own window* as its next instruction, so the same chat carries on. A reply that comes later is delivered by the background resume described above. Tune it in `~/.agent-tracker/config`: `AGENT_CAL_LIVE=question|always|off` (default `question`) and `AGENT_CAL_LIVE_WAIT=<seconds>` (max 80). While it waits, that turn shows as still finishing; press Esc to stop waiting.
+**Two ways to send.** Under the message box:
+- **Send to live chat** (Claude Code only): the message becomes the agent's *next task in the window you already have open*. The agent's Stop hook asks the hub for queued messages every time it stops, so if you queue something while it is working, it starts as soon as the current task ends. If the agent stopped on a question, the hook also waits up to 45 s for your answer. Until it starts, the message shows as queued and you can switch it to background. Enter sends to the live chat.
+- **Send in background**: your Mac resumes a hidden copy of the session right now, as described above. Use it to ask about a task that is still running; nothing shows in the open window. Works for Claude Code and Codex.
+
+Live chat options in `~/.agent-tracker/config`: `AGENT_CAL_LIVE=question|always|off` (default `question`: wait for an answer only when the agent's last message asks something; `off` disables injecting into the window) and `AGENT_CAL_LIVE_WAIT=<seconds>` (max 80). While the hook waits, that turn shows as still finishing; press Esc to stop waiting.
 
 Replies are **off by default** and never switched on silently, not even by `setup --yes`:
 

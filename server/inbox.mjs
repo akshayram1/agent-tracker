@@ -7,7 +7,8 @@ import { basename } from 'node:path';
 const MAX_REPLY = 4000;
 const LIVE_MS = 8_000;                      // how long one live poll keeps the background delivery away
 const CLAIM_TTL_MS = 10 * 60_000;           // a claimed reply that was never acknowledged goes back to the queue
-const REPLY_AGENTS = new Set(['claude', 'codex']);   // the agents whose sessions can be resumed from outside
+const REPLY_AGENTS = new Set(['claude', 'codex']);   // sessions that can be resumed in the background
+const LIVE_AGENTS = new Set(['claude']);             // sessions whose own window can take the next instruction (Stop hook)
 
 const err = (status, message) => Object.assign(new Error(message), { status });
 
@@ -32,7 +33,7 @@ export class Inbox {
       return {
         session: l.session_id, agent, project: basename(m.cwd || '') || 'session', unread: m.unread || 0, lastAt: l.at,
         preview: String(l.text || '').replace(/`{3}[\w+-]*/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 140),
-        lastRole: l.role, waiting: l.role === 'agent' && Boolean(l.question), canReply: REPLY_AGENTS.has(agent),
+        lastRole: l.role, waiting: l.role === 'agent' && Boolean(l.question), canReply: REPLY_AGENTS.has(agent), canLive: LIVE_AGENTS.has(agent),
       };
     }).sort((x, y) => y.lastAt - x.lastAt).slice(0, 100);
     return { unread: out.reduce((n, t) => n + t.unread, 0), threads: out };
@@ -41,23 +42,25 @@ export class Inbox {
   async thread(uid, session, { markRead = true } = {}) {
     if (markRead) await this.db.query("UPDATE inbox SET read = true WHERE user_id = $1 AND session_id = $2 AND role = 'agent' AND NOT read", [uid, session]);
     const messages = await this.db.query(
-      `SELECT id, role, text, at, question, status, note FROM inbox
+      `SELECT id, role, text, at, question, status, note, mode FROM inbox
         WHERE user_id = $1 AND session_id = $2 ORDER BY at, id LIMIT 200`, [uid, session]);
     const [s] = await this.db.query('SELECT agent, cwd FROM sessions WHERE id = $1 AND user_id = $2', [session, uid]);
     const agent = s?.agent || session.split(':')[1];
-    return { session, agent, project: basename(s?.cwd || '') || 'session', canReply: REPLY_AGENTS.has(agent), messages };
+    return { session, agent, project: basename(s?.cwd || '') || 'session', canReply: REPLY_AGENTS.has(agent), canLive: LIVE_AGENTS.has(agent), messages };
   }
 
-  async reply(uid, session, text) {
+  async reply(uid, session, text, mode = 'background') {
+    if (mode !== 'live' && mode !== 'background') throw err(400, 'mode must be "live" or "background"');
     const clean = String(text ?? '').replace(/\u0000/g, '').trim();
     if (!clean) throw err(400, 'write a reply first');
     if (clean.length > MAX_REPLY) throw err(400, `reply is too long (max ${MAX_REPLY} characters)`);
     const [s] = await this.db.query('SELECT id, agent FROM sessions WHERE id = $1 AND user_id = $2', [session, uid]);
     if (!s) throw err(404, 'no such conversation');
+    if (mode === 'live' && !LIVE_AGENTS.has(s.agent)) throw err(400, 'live chat replies work for Claude Code only; use background for this agent');
     if (!REPLY_AGENTS.has(s.agent)) throw err(400, 'replies work for Claude Code and Codex sessions only');
     const [row] = await this.db.query(
-      `INSERT INTO inbox (user_id, session_id, role, text, at, read, status) VALUES ($1, $2, 'user', $3, $4, true, 'pending')
-       RETURNING id, role, text, at, status`, [uid, session, clean, Date.now()]);
+      `INSERT INTO inbox (user_id, session_id, role, text, at, read, status, mode) VALUES ($1, $2, 'user', $3, $4, true, 'pending', $5)
+       RETURNING id, role, text, at, status, mode`, [uid, session, clean, Date.now(), mode]);
     return row;
   }
 
@@ -67,8 +70,8 @@ export class Inbox {
     const rows = await this.db.query(
       `UPDATE inbox SET status = 'delivering', claimed_at = $2
         WHERE id IN (SELECT i.id FROM inbox i WHERE i.user_id = $1 AND i.role = 'user'
+                       AND i.mode = 'background'
                        AND (i.status = 'pending' OR (i.status = 'delivering' AND i.claimed_at < $3))
-                       AND NOT EXISTS (SELECT 1 FROM sessions s WHERE s.id = i.session_id AND s.live_until > $2)
                      ORDER BY i.at, i.id LIMIT $4)
         RETURNING id, session_id, text`, [uid, now, now - CLAIM_TTL_MS, limit]);
     const out = [];
@@ -81,19 +84,27 @@ export class Inbox {
   }
 
   /**
-   * Called by a Stop hook that is waiting inside the agent's own window. It marks the session "live" for a few
-   * seconds (so the background delivery keeps its hands off) and hands over the oldest pending reply, if any.
+   * Called by the Stop hook of an agent's own window, when the agent stops (and while it waits on a question).
+   * Hands over the oldest reply that was queued for the live chat, if any.
    */
   async liveClaim(uid, session) {
     const now = Date.now();
     await this.db.query('UPDATE sessions SET live_until = $3 WHERE id = $1 AND user_id = $2', [session, uid, now + LIVE_MS]);
     const [row] = await this.db.query(
       `UPDATE inbox SET status = 'delivering', claimed_at = $3
-        WHERE id = (SELECT id FROM inbox WHERE user_id = $1 AND session_id = $2 AND role = 'user'
+        WHERE id = (SELECT id FROM inbox WHERE user_id = $1 AND session_id = $2 AND role = 'user' AND mode = 'live'
                        AND (status = 'pending' OR (status = 'delivering' AND claimed_at < $4))
                      ORDER BY at, id LIMIT 1)
         RETURNING id, text`, [uid, session, now, now - CLAIM_TTL_MS]);
     return row || {};
+  }
+
+  /** A live reply that is still queued can be sent in the background instead. */
+  async toBackground(uid, id) {
+    const r = await this.db.query(
+      `UPDATE inbox SET mode = 'background' WHERE id = $1 AND user_id = $2 AND role = 'user' AND mode = 'live' AND status = 'pending' RETURNING id`,
+      [id, uid]);
+    if (!r.length) throw err(404, 'that message is not waiting for the live chat any more');
   }
 
   /** release: this Mac doesn't have that session, so put the reply back for another Mac to claim. */

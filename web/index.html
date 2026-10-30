@@ -220,6 +220,9 @@
   .ib-compose textarea { flex: 1; resize: none; min-height: 44px; max-height: 160px; padding: 11px 13px; border: 1px solid var(--line); border-radius: 12px;
     background: var(--bg); color: var(--ink); font: inherit; }
   .ib-compose textarea:focus { outline: 3px solid color-mix(in srgb, var(--accent) 30%, transparent); border-color: var(--accent); }
+  .ib-btns { display: flex; flex-direction: column; gap: 6px; }
+  .ib-btns .btn { white-space: nowrap; }
+  .meta a { color: inherit; text-decoration: underline; cursor: pointer; font-weight: 650; }
   .ib-hint { padding: 0 16px 12px; color: var(--muted); font-size: 12px; }
   .ib-hint code { background: var(--soft); padding: 1px 5px; border-radius: 4px; }
   .ib-empty { margin: auto; max-width: 380px; text-align: center; color: var(--muted); padding: 24px; }
@@ -334,8 +337,11 @@
         <div class="ib-head" id="ibHead"></div>
         <div class="ib-msgs" id="ibMsgs"></div>
         <div class="ib-compose">
-          <textarea id="ibText" rows="1" placeholder="Reply to the agent…  (Enter to send, Shift+Enter for a new line)" maxlength="4000" disabled></textarea>
-          <button class="btn primary" id="ibSend" disabled>Send</button>
+          <textarea id="ibText" rows="1" placeholder="Write to the agent…" maxlength="4000" disabled></textarea>
+          <div class="ib-btns">
+            <button class="btn primary" id="ibLive" disabled title="Becomes the agent's next task in the chat window you have open">Send to live chat</button>
+            <button class="btn" id="ibBg" disabled title="Runs now in a background copy of this chat; nothing shows in the open window">Send in background</button>
+          </div>
         </div>
         <div class="ib-hint" id="ibHint"></div>
       </div>
@@ -754,10 +760,12 @@ function renderInboxList() {
 }
 
 function statusLine(m) {
+  const live = m.mode === 'live';
   if (m.status === 'sent') return `<span class="meta">${fmtTime(m.at)} · you, in the agent window</span>`;
-  if (m.status === 'delivered') return '<span class="meta">Sent to the agent ✓</span>';
+  if (m.status === 'delivered') return `<span class="meta">${live ? 'Started in the live chat ✓' : 'Sent to the agent ✓'}</span>`;
   if (m.status === 'failed') return `<span class="meta fail">Couldn't deliver: ${esc(m.note || 'unknown error')}</span>`;
-  if (m.status === 'delivering') return '<span class="meta">Sending to the agent…</span>';
+  if (m.status === 'delivering') return `<span class="meta">${live ? 'Starting in the live chat…' : 'Sending to the agent…'}</span>`;
+  if (live) return `<span class="meta">Queued for the live chat. It starts as the next task when the agent finishes what it is doing. <a data-bg="${m.id}">Send in background instead</a></span>`;
   const stale = Date.now() - m.at > 120000;
   return `<span class="meta">${stale ? "Your Mac hasn't picked this up. Is it on, and are replies enabled? Run <code>agent-cal.sh enable-replies</code>" : 'Waiting for your Mac to pick this up…'}</span>`;
 }
@@ -768,7 +776,7 @@ function renderThread() {
     $('ibHead').innerHTML = '';
     box.innerHTML = `<div class="ib-empty"><b>${inbox.threads.length ? 'Pick a conversation' : 'Nothing here yet'}</b><br>${
       inbox.threads.length ? '' : 'When an agent asks you something or finishes a task, its last message lands here and you can answer it.'}</div>`;
-    $('ibText').disabled = $('ibSend').disabled = true; $('ibHint').textContent = ''; return;
+    $('ibText').disabled = $('ibLive').disabled = $('ibBg').disabled = true; $('ibHint').textContent = ''; return;
   }
   const near = box.scrollHeight - box.scrollTop - box.clientHeight < 80;
   $('ibHead').innerHTML = `<span class="ag" style="background:var(--${agentClass(t.agent)})"></span><b>${esc(LABEL[t.agent] || t.agent)} · ${esc(t.project)}</b>`;
@@ -778,9 +786,12 @@ function renderThread() {
   if (near || box.dataset.s !== t.session) box.scrollTop = box.scrollHeight;
   box.dataset.s = t.session;
   const can = t.canReply;
-  $('ibText').disabled = !can; $('ibSend').disabled = !can;
-  $('ibText').placeholder = can ? 'Reply to the agent…  (Enter to send, Shift+Enter for a new line)' : 'Replies work for Claude Code and Codex only';
-  $('ibHint').innerHTML = can ? 'Your Mac passes this to the agent within ~15 seconds. It needs replies switched on there: <code>agent-cal.sh enable-replies</code>.' : '';
+  const live = Boolean(t.canLive);
+  $('ibText').disabled = !can; $('ibBg').disabled = !can; $('ibLive').disabled = !live;
+  $('ibText').placeholder = !can ? 'Replies work for Claude Code and Codex only' : 'Write to the agent…';
+  $('ibHint').innerHTML = !can ? '' : (live
+    ? '<b>Live chat</b> = the next task in the window you have open, once the agent is done (or at once if it is waiting on your answer). <b>Background</b> = runs now in a hidden copy of the chat, so you can ask about a task that is still running; nothing shows in the open window. Needs replies on: <code>agent-cal.sh enable-replies</code>.'
+    : '<b>Background</b> = runs now in a hidden copy of this chat. Live chat is only available for Claude Code. Needs replies on: <code>agent-cal.sh enable-replies</code>.');
 }
 
 async function loadThread(markRead = true) {
@@ -807,20 +818,28 @@ $('ibList').addEventListener('click', async (e) => {
   inbox = await api('/api/inbox'); updateBadge(); renderInboxList();
 });
 
-async function sendReply() {
+async function sendReply(mode) {
   const text = $('ibText').value.trim();
-  if (!text || !openSession || $('ibSend').disabled) return;
-  $('ibSend').disabled = true;
+  if (!text || !openSession || $('ibBg').disabled) return;
+  $('ibLive').disabled = $('ibBg').disabled = true;
   try {
-    await api('/api/inbox/reply', { method: 'POST', body: { session: openSession, text } });
+    await api('/api/inbox/reply', { method: 'POST', body: { session: openSession, text, mode } });
     $('ibText').value = ''; $('ibText').style.height = '';
     await loadThread(true);
   } catch (e) { if (e.message !== 'login') toast(e.message); }
-  $('ibSend').disabled = !thread?.canReply;
+  $('ibBg').disabled = !thread?.canReply; $('ibLive').disabled = !thread?.canLive;
   $('ibText').focus();
 }
-$('ibSend').onclick = sendReply;
-$('ibText').addEventListener('keydown', (e) => { if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) { e.preventDefault(); sendReply(); } });
+$('ibLive').onclick = () => sendReply('live');
+$('ibBg').onclick = () => sendReply('background');
+$('ibMsgs').addEventListener('click', async (e) => {
+  const a = e.target.closest('[data-bg]'); if (!a) return;
+  try { await api('/api/inbox/background', { method: 'POST', body: { id: Number(a.dataset.bg) } }); toast('Sending in the background'); await loadThread(true); }
+  catch (err) { if (err.message !== 'login') toast(err.message); }
+});
+$('ibText').addEventListener('keydown', (e) => {
+  if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) { e.preventDefault(); sendReply(thread?.canLive ? 'live' : 'background'); }
+});
 $('ibText').addEventListener('input', () => { const t = $('ibText'); t.style.height = 'auto'; t.style.height = Math.min(160, t.scrollHeight) + 'px'; });
 
 /* ───────── calendar view ───────── */

@@ -93,6 +93,9 @@ const SCHEMA = `
   CREATE INDEX IF NOT EXISTS inbox_pending ON inbox(user_id, status);
   -- a Stop hook sits waiting for a reply to this session until this time; the background delivery leaves such replies alone
   ALTER TABLE sessions ADD COLUMN IF NOT EXISTS live_until BIGINT;
+  -- how a reply is delivered: 'background' resumes a hidden copy of the session now; 'live' waits for the agent's own
+  -- window to stop and then becomes its next instruction (Claude Code's Stop hook picks it up)
+  ALTER TABLE inbox ADD COLUMN IF NOT EXISTS mode TEXT NOT NULL DEFAULT 'background';
 `;
 
 const INT8 = 20;

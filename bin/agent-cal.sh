@@ -415,34 +415,38 @@ cmd_enable_replies() {
 cmd_disable_replies() { set_config_flag AGENT_CAL_REPLIES 0; say "  - replies off for this Mac"; }
 
 
-# Live reply: when the agent stops on a question, wait a little for your answer and hand it to the agent *inside its own
-# window* as the next instruction (the Stop hook's {"decision":"block","reason":...} makes Claude carry on with it).
-#   AGENT_CAL_LIVE=question|always|off   (default question: only when the last message asks something)
+# Live chat: a message you queue with "Send to live chat" becomes the agent's next instruction *inside its own window*.
+# The Stop hook asks the hub for one every time the agent stops; the hook's {"decision":"block","reason":...} output makes
+# Claude Code carry on with it. If the agent stopped on a question, the hook also waits a little for you to answer.
+#   AGENT_CAL_LIVE=question|always|off   (default question; off = never inject into the live window)
 #   AGENT_CAL_LIVE_WAIT=<seconds>        (default 45, at most 80; the Stop hook timeout is 90)
-# A reply that arrives later is picked up by the background delivery instead (see deliver).
-live_reply() {   # agent native-session final-text; prints the decision JSON and returns 0 if a reply arrived
+# "Send in the background" messages are not touched here: the background delivery (see deliver) runs those.
+live_try() {   # agent native-session -> prints the decision JSON and returns 0 if a queued live message was handed over
+  local r id text sess
+  sess="$(jq -rn --arg s "$2" '$s | @uri')"
+  r="$(hub_get "/api/replies/live?agent=$1&session=$sess" 2>/dev/null)" || return 1
+  id="$(jq -r '.id // empty' <<<"$r" 2>/dev/null)"
+  [ -n "$id" ] || return 1
+  text="$(jq -r '.text' <<<"$r")"
+  hub_ack "$id" true "" false
+  mkdir -p "$HOME_DIR"
+  printf '%s\t%s\t%s\tlive: %s\n' "$(date '+%F %T')" "$1" "$2" "$(printf '%s' "$text" | tr '\n' ' ' | cut -c1-70)" >>"$HOME_DIR/deliveries.log"
+  jq -cn --arg t "[Reply from your Agent Tracker inbox] $text" '{decision: "block", reason: $t}'
+}
+
+live_reply() {   # agent native-session final-text
   [ "${AGENT_CAL_REPLIES:-0}" = 1 ] || return 1
-  [ -z "${AGENT_CAL_HEADLESS:-}" ] || return 1          # the background delivery runs the agent headless: don't wait there
+  [ -z "${AGENT_CAL_HEADLESS:-}" ] || return 1          # the background delivery runs the agent headless: nothing to inject into
   local mode="${AGENT_CAL_LIVE:-question}" wait="${AGENT_CAL_LIVE_WAIT:-45}"
   [ "$mode" != off ] || return 1
+  live_try "$1" "$2" && return 0                         # something is already queued: start it right away
   if [ "$mode" != always ]; then printf '%s' "$3" | tail -c 500 | grep -q '?' || return 1; fi
   case "$wait" in ''|*[!0-9]*) wait=45 ;; esac
   [ "$wait" -le 80 ] || wait=80
-  local end=$(( $(date +%s) + wait )) r id text sess
-  sess="$(jq -rn --arg s "$2" '$s | @uri')"
+  local end=$(( $(date +%s) + wait ))
   while [ "$(date +%s)" -lt "$end" ]; do
-    if r="$(hub_get "/api/replies/live?agent=$1&session=$sess" 2>/dev/null)"; then
-      id="$(jq -r '.id // empty' <<<"$r" 2>/dev/null)"
-      if [ -n "$id" ]; then
-        text="$(jq -r '.text' <<<"$r")"
-        hub_ack "$id" true "" false
-        mkdir -p "$HOME_DIR"
-        printf '%s\t%s\t%s\tlive: %s\n' "$(date '+%F %T')" "$1" "$2" "$(printf '%s' "$text" | tr '\n' ' ' | cut -c1-70)" >>"$HOME_DIR/deliveries.log"
-        jq -cn --arg t "[Reply from your Agent Tracker inbox] $text" '{decision: "block", reason: $t}'
-        return 0
-      fi
-    fi
     sleep 2
+    live_try "$1" "$2" && return 0
   done
   return 1
 }

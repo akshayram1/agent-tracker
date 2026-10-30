@@ -264,8 +264,13 @@ export function createApp() {
           return send(res, 200, await inbox.thread(me.id, session, { markRead: url.searchParams.get('read') !== '0' }));
         }
         if (req.method === 'POST' && path === '/api/inbox/reply') {
-          const { session, text } = await readJson(req);
-          return send(res, 201, await inbox.reply(me.id, String(session || ''), text));
+          const { session, text, mode } = await readJson(req);
+          return send(res, 201, await inbox.reply(me.id, String(session || ''), text, mode || 'background'));
+        }
+        if (req.method === 'POST' && path === '/api/inbox/background') {
+          const { id } = await readJson(req);
+          await inbox.toBackground(me.id, Number(id));
+          return send(res, 200, { ok: true });
         }
         if (req.method === 'POST' && path === '/api/token') {
           const token = await users.newToken(me.id);
