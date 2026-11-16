@@ -82,7 +82,7 @@ bin/agent-cal.sh setup             # install (backs up each config first)
 npm install
 npm start          # http://127.0.0.1:4577, data in ./data/pglite, no login
 npm run demo       # seed a sample day
-npm test           # 264 end-to-end checks plus 131 unit checks of the approval rules (server, hooks, usage, auth, multi-user, installer)
+npm test           # 280 end-to-end checks plus 131 unit checks of the approval rules (server, hooks, usage, auth, multi-user, installer)
 ```
 
 If `DATABASE_URL` is exported in your shell, `npm start` uses that database. Run `unset DATABASE_URL` first to stay local. The test suite unsets it for you.
@@ -179,6 +179,12 @@ Then say in the chat, for example, "start a Claude in ~/MAIN/builder-skillss and
 - Folders are checked twice: by the hub against the list your Mac reports, and again by your Mac itself (real paths, so `..` and symlinks can't escape). `manager-folders none` turns it off on that Mac.
 - At most 6 new sessions an hour and 3 starting at once. It can message only conversations it works on.
 - Nothing here gets around approvals: the new session asks for permission like any other, and dangerous requests still need you.
+
+**Autopilot.** A session the manager started reports back every time it stops: its last message shows up in the chat ("🤖 … stopped and reported"), and the manager answers it on its own, with your original request as the goal. If the session hit an error it can fix, asked something your request answers, or is only partly done, the manager sends it the next instruction straight into its window (the window's Stop hook waits up to 80 s while the manager decides, usually 10 to 30 s). If the work is done, or the next step is risky, destructive, costly or unclear, it sends nothing and tells you in the chat.
+
+- From a session's report the manager can only message that same session: one action, no approvals, no rules, no new sessions.
+- At most 8 automatic turns per session. Untick **autopilot** next to the session under "Sessions it started" to stop it; ticking it again gives it 8 fresh turns.
+- An instruction its window never picked up (say the window was closed) runs in the background after 3 minutes.
 
 The same rules sit behind **Approve ahead**, the banner and the popup, so a request answered by a rule reaches the agent in the same ~0.4 s as a click.
 

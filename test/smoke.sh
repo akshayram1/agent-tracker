@@ -260,7 +260,7 @@ check "background delivery never takes a live-chat message"  "! grep -q 'take th
 check "the live-chat message stays queued"         "curl -s -u x:pw 'localhost:$PORT/api/inbox/thread?session=owner:claude:lv2&read=0' | jq -e '[.messages[]|select(.role==\"user\")][0] | .status == \"pending\" and .mode == \"live\"' >/dev/null"
 check "the Stop hook's poll receives it"            "curl -s -H 'authorization: Bearer tok' 'localhost:$PORT/api/replies/live?agent=claude&session=lv2' | jq -e '.text == \"take the second\"' >/dev/null"
 api_post /api/inbox/reply '{"session":"owner:claude:lv2","text":"background only"}' >/dev/null
-check "the Stop hook never takes a background message"      "[ \"\$(curl -s -H 'authorization: Bearer tok' 'localhost:$PORT/api/replies/live?agent=claude&session=lv2')\" = '{}' ]"
+check "the Stop hook never takes a background message"      "curl -s -H 'authorization: Bearer tok' 'localhost:$PORT/api/replies/live?agent=claude&session=lv2' | jq -e '.id == null' >/dev/null"
 check "live endpoint needs the Bearer token"       "[ \$(code 'localhost:$PORT/api/replies/live?agent=claude&session=lv2') = 401 ]"
 
 # a message queued for the live chat starts as the next task the moment the agent stops: no waiting, no question needed
@@ -482,6 +482,7 @@ if grep -q 'Snapshot of the conversations' <<<"\$*"; then
   case "\${FAKE_CHAT:-ok}" in
     fail) exit 1 ;;
     prose) jq -cn '{result: "Just text, no JSON."}'; exit 0 ;;
+    autopilot) jq -cn --arg s "\${FAKE_SEND_TO:-}" '{result: ({reply:"It needs an engine name: told it to use snowflake.", actions:[{type:"send", session:\$s, text:"Run npx dataproduct-builder-skills snowflake instead"}]} | tojson)}'; exit 0 ;;
     *) jq -cn --arg id "\${FAKE_CHAT_ID:-0}" '{result: ("Sure.\n\`\`\`json\n" + ({reply:"Approved it for you.", actions:[{type:"approve", id:(\$id|tonumber)}, {type:"set_mode", mode:"auto"}]} | tojson) + "\n\`\`\`")}'; exit 0 ;;
   esac
 fi
@@ -710,6 +711,51 @@ R4="$(act '[{"type":"send","session":"owner:claude:ln1","text":"now run the test
 check "it can message a session it works on"                "echo '$R4' | jq -e '.results[0].ok == true' >/dev/null && curl -s -u x:pw 'localhost:$PORT/api/inbox/thread?session=owner:claude:ln1' | jq -e '.messages | map(select(.role == \"user\" and (.text | startswith(\"[From your Agent Tracker manager] now run the tests\")))) | length == 1' >/dev/null"
 check "a running Claude session gets it in its own window"  "curl -s -u x:pw 'localhost:$PORT/api/inbox/thread?session=owner:claude:ln1' | jq -e '.messages | map(select(.role == \"user\"))[-1].mode == \"live\"' >/dev/null"
 check "but not a session it does not work on, nor an empty message" "echo '$R4' | jq -e '.results[1].ok == false and (.results[1].text | contains(\"not one of\")) and .results[2].ok == false' >/dev/null"
+# autopilot: a session the manager started reports back every time it stops, and the manager gives it the next step
+stopev() { curl -s -X POST -H 'authorization: Bearer tok' -H 'content-type: application/json' localhost:$PORT/events -d "$(jq -cn --arg s "$1" --arg f "$2" '{agent:"claude", hook:"Stop", session:$s, cwd:"/w/sub", final:$f}')"; }
+livechk() { curl -s -H 'authorization: Bearer tok' "localhost:$PORT/api/replies/live?agent=claude&session=$1"; }
+S1="$(stopev ln1 'Ran it. It failed: Unknown engine "install". Available engines: snowflake, trino')"
+check "a stop while its next instruction is already queued is not sent to the manager" "echo '$S1' | jq -e '.manager != true' >/dev/null && cget | jq -e '[.messages[] | select(.role == \"session\")] | length == 0' >/dev/null"
+LV="$(livechk ln1 | jq -r .id)"
+curl -s -o /dev/null -X POST -H 'authorization: Bearer tok' -H 'content-type: application/json' localhost:$PORT/api/replies/ack -d "{\"id\":$LV,\"ok\":true}"
+S2="$(stopev ln1 'It failed: Unknown engine "install". Available engines: snowflake, trino')"
+check "when it stops, its report is queued for the manager" "echo '$S2' | jq -e '.manager == true' >/dev/null && cget | jq -e '[.messages[] | select(.role == \"session\")][0] | .project == \"sub\" and .status == \"pending\" and (.text | contains(\"Unknown engine\"))' >/dev/null"
+S3="$(stopev ln1 'again')"
+check "one report at a time per session"                    "echo '$S3' | jq -e '.manager != true' >/dev/null"
+check "its window is told the manager is still deciding"   "livechk ln1 | jq -e '.managerBusy == true' >/dev/null"
+check "a session the manager did not start never reports"  "stopev ch1 'done' | jq -e '.manager != true' >/dev/null"
+CL="$(curl -s -H 'authorization: Bearer tok' localhost:$PORT/api/manager/chat/claim)"
+check "the Mac gets it as a session report with your goal and the session" "echo '$CL' | jq -e '.kind == \"session\" and .session == \"owner:claude:ln1\" and .goal == \"start it\" and .turn == 1 and .maxTurns == 8' >/dev/null"
+RA="$(cans "$(jq -cn --argjson id "$(echo "$CL" | jq .id)" '{id:$id, reply:"x", actions:[{type:"send", session:"owner:claude:ch1", text:"hi"}, {type:"approve", id:1}]}')")"
+check "from a report it cannot message another session, and only one action counts" "echo '$RA' | jq -e '(.results | length) == 1 and .results[0].ok == false' >/dev/null"
+check "after the answer the window stops waiting"           "livechk ln1 | jq -e '.managerBusy != true' >/dev/null"
+stopev ln1 'Still failing: Unknown engine' >/dev/null
+CL2="$(curl -s -H 'authorization: Bearer tok' localhost:$PORT/api/manager/chat/claim)"
+RB2="$(cans "$(jq -cn --argjson id "$(echo "$CL2" | jq .id)" '{id:$id, reply:"Told it to use snowflake.", actions:[{type:"approve", id:1}]}')")"
+check "nor approve or do anything else from a report"       "echo '$RB2' | jq -e '.results[0].ok == false and (.results[0].text | contains(\"only message that session\"))' >/dev/null"
+stopev ln1 'Still failing: Unknown engine' >/dev/null
+CL3="$(curl -s -H 'authorization: Bearer tok' localhost:$PORT/api/manager/chat/claim)"
+RC="$(cans "$(jq -cn --argjson id "$(echo "$CL3" | jq .id)" '{id:$id, reply:"Told it to use snowflake.", actions:[{type:"send", session:"owner:claude:ln1", text:"Run npx dataproduct-builder-skills snowflake"}]}')")"
+check "it gives that session its next instruction, into its own window" "echo '$RC' | jq -e '.results[0].ok == true' >/dev/null && livechk ln1 | jq -e '.text | startswith(\"[From your Agent Tracker manager] Run npx dataproduct-builder-skills snowflake\")' >/dev/null"
+check "the chat shows the report and the manager's answer" "cget | jq -e '(.messages | map(.role) | index(\"session\")) != null and (.messages | last | .role == \"manager\")' >/dev/null"
+LV="$(curl -s -u x:pw "localhost:$PORT/api/inbox/thread?session=owner:claude:ln1" | jq '[.messages[] | select(.role == "user")] | last | .id')"
+curl -s -o /dev/null -X POST -H 'authorization: Bearer tok' -H 'content-type: application/json' localhost:$PORT/api/replies/ack -d "{\"id\":$LV,\"ok\":true}"
+# switching it off, and the turn limit
+api_post /api/manager/launch/auto "{\"id\":$LID,\"on\":false}" >/dev/null
+check "with autopilot off for that session, it does not report" "stopev ln1 'done?' | jq -e '.manager != true' >/dev/null && cget | jq -e '.launches | map(select(.id == $LID))[0].auto == false' >/dev/null"
+api_post /api/manager/launch/auto "{\"id\":$LID,\"on\":true}" >/dev/null
+for i in $(seq 1 8); do stopev ln1 "turn $i" >/dev/null; C="$(curl -s -H 'authorization: Bearer tok' localhost:$PORT/api/manager/chat/claim)"; cans "$(jq -cn --argjson id "$(echo "$C" | jq .id)" '{id:$id, reply:"ok", actions:[]}')" >/dev/null; done
+check "switched on again it starts a fresh count, and stops after 8 turns" "echo '$C' | jq -e '.turn == 8' >/dev/null && stopev ln1 'turn 9' | jq -e '.manager != true' >/dev/null"
+# end to end on the Mac: the window's Stop hook waits while the manager (fake claude) decides, then carries on with its instruction
+api_post /api/manager/launch/auto "{\"id\":$LID,\"on\":true}" >/dev/null
+OUT="$(echo '{"hook_event_name":"Stop","session_id":"ln1","cwd":"/w/sub","last_assistant_message":"It failed: Unknown engine install. Available engines: snowflake"}' \
+  | FAKE_CHAT=autopilot FAKE_SEND_TO=owner:claude:ln1 AGENT_CAL_LAUNCH_ID=$LID AGENT_CAL_DELIVER_PATH="$TMP/jbin:$PATH" "$A" event claude)"
+check "the started window waits and carries on with the manager's next instruction" "echo '$OUT' | jq -e '.decision == \"block\" and (.reason | contains(\"Run npx dataproduct-builder-skills snowflake instead\"))' >/dev/null"
+check "the manager's run was told it is autopilot, with the goal and the report" "grep -q 'AUTOPILOT' '$TMP/judge.args' && grep -q 'start it' '$TMP/judge.args' && grep -q 'Unknown engine install' '$TMP/judge.args'"
+NOW="$(date +%s)"
+OUT2="$(echo '{"hook_event_name":"Stop","session_id":"ln1","cwd":"/w/sub","last_assistant_message":"All done."}' \
+  | FAKE_CHAT=prose AGENT_CAL_LAUNCH_ID=$LID AGENT_CAL_DELIVER_PATH="$TMP/jbin:$PATH" "$A" event claude)"
+check "when the manager sends nothing, the window stops waiting soon after" "[ -z '$OUT2' ] && [ \$((\$(date +%s) - NOW)) -lt 40 ]"
 mset '{"spawn":false}' >/dev/null
 R5="$(act '[{"type":"send","session":"owner:claude:ln1","text":"again"}]' "[\"$RROOT\"]")"
 check "with the switch off it cannot message sessions either" "echo '$R5' | jq -e '.results[0].ok == false' >/dev/null"

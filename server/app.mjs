@@ -198,7 +198,10 @@ export function createApp() {
         const session = await tracker.ingest(payload, who.id);
         // a session the manager started: its hooks carry the launch id, which hands the session to the manager
         if (session && payload.launch && /^\d+$/.test(String(payload.launch))) await chat.bindLaunch(who.id, Number(payload.launch), session);
-        return send(res, 202, { ok: true, session });
+        // autopilot: a session the manager started has stopped, so its report goes to the manager for the next step
+        let manager = false;
+        if (session && payload.final && /^stop$/i.test(String(payload.hook || ''))) manager = await chat.sessionStopped(who.id, session, payload.final);
+        return send(res, 202, { ok: true, session, ...(manager ? { manager: true } : {}) });
       }
 
       if (path === '/login' && (req.method === 'GET' || req.method === 'POST')) {
@@ -227,7 +230,10 @@ export function createApp() {
         const who = await tokenUser(req, users);
         if (!who) return send(res, 401, { error: 'bad token' });
         const agent = url.searchParams.get('agent') || '', native = url.searchParams.get('session') || '';
-        return send(res, 200, await inbox.liveClaim(who.id, `${who.id}:${agent}:${native}`));
+        const sid = `${who.id}:${agent}:${native}`;
+        const r = await inbox.liveClaim(who.id, sid);
+        // a window the manager started waits while the manager is still deciding what to tell it next
+        return send(res, 200, r.id ? r : { ...r, managerBusy: await chat.reportPending(who.id, sid) });
       }
       // the agent's PermissionRequest hook (Bearer): file a request, poll for your answer, report how it ended
       if (path === '/api/approvals/request' && req.method === 'POST') {
@@ -330,6 +336,11 @@ export function createApp() {
         }
         if (req.method === 'GET' && path === '/api/manager/chat') return send(res, 200, { ...(await chat.list(me.id)), launches: await chat.launches(me.id) });
         if (req.method === 'POST' && path === '/api/manager/chat') return send(res, 201, await chat.send(me.id, (await readJson(req)).text));
+        if (req.method === 'POST' && path === '/api/manager/launch/auto') {
+          const b = await readJson(req);
+          await chat.setAuto(me.id, Number(b.id), Boolean(b.on));
+          return send(res, 200, { ok: true });
+        }
         if (req.method === 'POST' && path === '/api/manager/chat/clear') { await chat.clear(me.id); return send(res, 200, { ok: true }); }
         if (req.method === 'GET' && path === '/api/manager/log') return send(res, 200, await manager.log(me.id, Number(url.searchParams.get('limit')) || 50));
         if (req.method === 'POST' && path === '/api/manager/settings') return send(res, 200, await manager.setSettings(me.id, await readJson(req)));

@@ -205,6 +205,12 @@ const SCHEMA = `
     claimed_at  BIGINT,
     session_id  TEXT                              -- the conversation it became, once its first hook reports in
   );
+  -- autopilot: when a session the manager started stops, its report becomes a chat item the manager answers on its own
+  ALTER TABLE manager_launches ADD COLUMN IF NOT EXISTS goal TEXT;                                  -- what you asked for when it was started
+  ALTER TABLE manager_launches ADD COLUMN IF NOT EXISTS auto BOOLEAN NOT NULL DEFAULT true;          -- you can switch autopilot off per session
+  ALTER TABLE manager_launches ADD COLUMN IF NOT EXISTS auto_turns INTEGER NOT NULL DEFAULT 0;
+  ALTER TABLE manager_chat ADD COLUMN IF NOT EXISTS session_id TEXT;                                -- role 'session': which session reported
+  ALTER TABLE manager_chat ADD COLUMN IF NOT EXISTS launch_id BIGINT;
   CREATE INDEX IF NOT EXISTS manager_launches_user ON manager_launches(user_id, status);                           -- a Mac with the manager on last asked for chat messages
 `;
 

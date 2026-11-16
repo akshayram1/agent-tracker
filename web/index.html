@@ -296,6 +296,8 @@
   .mmsg { max-width: min(640px, 88%); padding: 9px 13px; border-radius: 14px; font-size: 13.5px; line-height: 1.45; white-space: pre-wrap; word-break: break-word; }
   .mmsg.user { justify-self: end; background: linear-gradient(135deg, var(--accent), var(--accent-2)); color: #fff; border-bottom-right-radius: 5px; }
   .mmsg.manager { justify-self: start; background: var(--panel); border: 1px solid var(--line); border-bottom-left-radius: 5px; }
+  .mmsg.session { justify-self: start; background: var(--bg); border: 1px dashed var(--line); border-bottom-left-radius: 5px; font-size: 12.5px; max-height: 180px; overflow-y: auto; }
+  .mmsg.session .who { display: block; font-weight: 700; font-size: 11.5px; margin-bottom: 4px; opacity: .8; white-space: normal; }
   .mmsg .acts { display: flex; gap: 6px; flex-wrap: wrap; margin-top: 8px; }
   .mmsg .st { display: block; font-size: 11.5px; margin-top: 4px; opacity: .85; }
   .mchat-form { display: flex; gap: 8px; padding: 10px; border-top: 1px solid var(--line); background: var(--panel); }
@@ -1186,13 +1188,17 @@ async function loadChat() {
     mchatLastMgr = lastMgr;
     if (fresh) { loadApprovals(); loadManager(true); }      // it approved or changed a rule: show that
   }
-  if (mchat.busy && view === 'manager') mchatTimer = setTimeout(loadChat, 1500);
+  // sessions on autopilot report back on their own, so keep an eye on the chat while one is running
+  const autopilot = (mchat.launches || []).some((l) => l.auto && l.status === 'started' && Date.now() - l.at < 6 * 3600_000);
+  if (view === 'manager' && (mchat.busy || autopilot)) mchatTimer = setTimeout(loadChat, mchat.busy ? 1500 : 5000);
 }
 function renderChat() {
   const log = $('mchatLog'), stick = log.scrollHeight - log.scrollTop - log.clientHeight < 70;
   const msgs = mchat.messages;
   if (mchat.busy) mchatBusySince ||= Date.now(); else mchatBusySince = 0;
-  log.innerHTML = (msgs.length ? msgs.map((m) => m.role === 'user' ? `
+  log.innerHTML = (msgs.length ? msgs.map((m) => m.role === 'session' ? `
+      <div class="mmsg session"><span class="who">🤖 ${esc(m.project)} stopped and reported (autopilot)${m.status === 'failed' ? ` · not answered: ${esc(m.note || 'it failed')}` : ''}</span>${esc(m.text)}</div>`
+    : m.role === 'user' ? `
       <div class="mmsg user">${esc(m.text)}${m.status === 'failed' ? `<span class="st">Didn't go through: ${esc(m.note || 'it failed')}</span>` : ''}</div>`
     : `<div class="mmsg manager">${esc(m.text)}${m.actions.length ? `<div class="acts">${m.actions.map((a) => `<span class="chip ${a.ok ? 'ok' : 'no'}">${a.ok ? '✓' : '✗'} ${esc(a.text)}</span>`).join('')}</div>` : ''}</div>`).join('')
     : '<div class="sub" style="padding:6px">Nothing yet. Ask something below.</div>')
@@ -1202,7 +1208,8 @@ function renderChat() {
   const L = mchat.launches || [], ST = { pending: ['wait', 'waiting for your Mac'], claimed: ['wait', 'opening…'], started: ['ok', 'window opened'], failed: ['no', 'failed'] };
   $('mchatIdeas').innerHTML += L.length ? `<div style="width:100%;margin-top:4px"><div class="sub" style="font-weight:700;margin-bottom:4px">Sessions it started</div>${L.slice(0, 5).map((l) => `
     <div class="sub" style="display:flex;gap:8px;align-items:baseline;flex-wrap:wrap"><span class="chip ${ST[l.status][0]}">${ST[l.status][1]}</span>
-      <code>${esc(l.folder)}</code> <span>${esc(l.prompt.slice(0, 90))}</span>${l.status === 'failed' && l.note ? ` <span>· ${esc(l.note)}</span>` : ''} <span>· ${fmtTime(l.at)}</span></div>`).join('')}</div>` : '';
+      <code>${esc(l.folder)}</code> <span>${esc(l.prompt.slice(0, 90))}</span>${l.status === 'failed' && l.note ? ` <span>· ${esc(l.note)}</span>` : ''} <span>· ${fmtTime(l.at)}</span>
+      ${l.status === 'failed' ? '' : `<label style="display:inline-flex;gap:4px;align-items:center;cursor:pointer" title="When this session stops, the manager reads its last message and gives it the next instruction by itself (at most ${l.maxTurns} times)"><input type="checkbox" data-auto="${l.id}" ${l.auto ? 'checked' : ''}> autopilot ${l.auto ? `(${l.turns}/${l.maxTurns} turns)` : 'off'}</label>`}</div>`).join('')}</div>` : '';
   const waitedLong = mchat.busy && mchatBusySince && Date.now() - mchatBusySince > 20000;
   $('mchatNote').innerHTML = !mchat.managed ? 'Switch on at least one conversation above: the manager only knows about those.'
     : waitedLong && !mchat.macListening ? '⚠ No Mac is listening. On your Mac run <code>~/.agent-tracker/agent-cal.sh enable-manager</code> (and check that <code>claude</code> is installed there).'
@@ -1220,6 +1227,12 @@ async function sendChat(text) {
 $('mchatForm').addEventListener('submit', (e) => { e.preventDefault(); sendChat(); });
 $('mchatText').addEventListener('keydown', (e) => { if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) { e.preventDefault(); sendChat(); } });
 $('mchatIdeas').addEventListener('click', (e) => { const b = e.target.closest('[data-idea]'); if (b) sendChat(b.dataset.idea); });
+$('mchatIdeas').addEventListener('change', async (e) => {
+  const c = e.target.closest('[data-auto]'); if (!c) return;
+  try { await api('/api/manager/launch/auto', { method: 'POST', body: { id: Number(c.dataset.auto), on: c.checked } }); }
+  catch (err) { if (err.message !== 'login') toast(err.message); }
+  loadChat();
+});
 function renderManager() {
   const m = mgr, st = m.stats, pct = st.total ? Math.round((st.auto + st.claude) / st.total * 100) : 0;
   const agree = st.suggested ? `${st.agreed} of ${st.suggested}` : '—';
