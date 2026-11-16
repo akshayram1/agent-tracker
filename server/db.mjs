@@ -190,7 +190,22 @@ const SCHEMA = `
     claimed_at  BIGINT
   );
   CREATE INDEX IF NOT EXISTS manager_chat_user ON manager_chat(user_id, id);
-  ALTER TABLE manager_settings ADD COLUMN IF NOT EXISTS mac_seen_at BIGINT;                           -- a Mac with the manager on last asked for chat messages
+  ALTER TABLE manager_settings ADD COLUMN IF NOT EXISTS mac_seen_at BIGINT;
+  -- the manager may start new Claude sessions on your Mac and message the ones it works on (off unless you switch it on)
+  ALTER TABLE manager_settings ADD COLUMN IF NOT EXISTS spawn BOOLEAN NOT NULL DEFAULT false;
+  ALTER TABLE manager_settings ADD COLUMN IF NOT EXISTS mac_roots TEXT;                              -- JSON: folders your Mac lets it start sessions in
+  CREATE TABLE IF NOT EXISTS manager_launches (
+    id          BIGSERIAL PRIMARY KEY,
+    user_id     TEXT NOT NULL,
+    folder      TEXT NOT NULL,
+    prompt      TEXT NOT NULL,
+    at          BIGINT NOT NULL,
+    status      TEXT NOT NULL DEFAULT 'pending',  -- pending | claimed | started | failed
+    note        TEXT,
+    claimed_at  BIGINT,
+    session_id  TEXT                              -- the conversation it became, once its first hook reports in
+  );
+  CREATE INDEX IF NOT EXISTS manager_launches_user ON manager_launches(user_id, status);                           -- a Mac with the manager on last asked for chat messages
 `;
 
 const INT8 = 20;

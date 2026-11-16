@@ -420,11 +420,11 @@
       <div id="mgrScope"></div>
       <div id="mgrChat">
         <h2>Talk to the manager</h2>
-        <p class="lead" id="mchatLead">Ask what is waiting, have it approve or deny a request, or tell it a rule. It only knows about the conversations switched on above, and it runs on your own Claude (no API key).</p>
+        <p class="lead" id="mchatLead">Ask what is waiting, have it approve or deny a request, tell it a rule, or (if you allow it below the list) start a new Claude session and give it work. It only knows about the conversations switched on above, and it runs on your own Claude (no API key).</p>
         <div class="mchat">
           <div class="mchat-log" id="mchatLog" aria-live="polite"></div>
           <form class="mchat-form" id="mchatForm">
-            <textarea id="mchatText" rows="2" maxlength="1500" placeholder="e.g. What is waiting for me? / Approve the safe ones / Always allow npm run build in this project"></textarea>
+            <textarea id="mchatText" rows="2" maxlength="1500" placeholder="e.g. What is waiting for me? / Approve the safe ones / Start a Claude in ~/MAIN/builder-skillss and update the submodules"></textarea>
             <button class="btn primary" id="mchatSend">Send</button>
           </form>
         </div>
@@ -1156,9 +1156,17 @@ function renderScope() {
         <b>${esc(LABEL[x.agent] || x.agent)} · ${esc(x.project)}</b>
         <span class="chip ${x.state === 'running' ? 'ok' : x.state === 'waiting' ? 'wait' : 'dim'}">${esc(x.state)}</span>
         <span class="t sub">${esc(x.task || '')}</span><span class="sub" style="white-space:nowrap">${fmtTime(x.lastAt)}</span></label>`).join('')}</div>`
-      : '<div class="sub">No conversations seen in the last two weeks yet.</div>'}`;
+      : '<div class="sub">No conversations seen in the last two weeks yet.</div>'}
+    <label class="toggle" style="margin-top:14px"><input type="checkbox" id="spawnToggle" ${mgr.spawn ? 'checked' : ''}>
+      <span><b>Let the manager start new Claude sessions and message the ones it works on</b><br>
+      <span class="sub">Only in folders your Mac allows${mgr.macRoots.length ? `: ${mgr.macRoots.map((r) => `<code>${esc(r)}</code>`).join(', ')} and everything inside them` : `, and it allows none yet. On your Mac run <code>~/.agent-tracker/agent-cal.sh manager-folders ~/projects</code>`}. A new session opens as a normal Claude Code window on your Mac, is switched on here automatically, and its approvals still come to you.</span></span></label>`;
 }
 $('mgrScope').addEventListener('change', async (e) => {
+  if (e.target.id === 'spawnToggle') {
+    try { await api('/api/manager/settings', { method: 'POST', body: { spawn: e.target.checked } }); toast(e.target.checked ? 'The manager may start and message sessions' : 'The manager will not start or message sessions'); }
+    catch (err) { if (err.message !== 'login') toast(err.message); }
+    return loadManager(true);
+  }
   const c = e.target.closest('[data-scope]'); if (!c) return;
   try { await api('/api/manager/sessions', { method: 'POST', body: { session: c.dataset.scope, on: c.checked } }); toast(c.checked ? 'The manager will handle this one' : 'The manager leaves this one alone'); }
   catch (err) { if (err.message !== 'login') toast(err.message); }
@@ -1191,6 +1199,10 @@ function renderChat() {
     + (mchat.busy ? '<div class="mmsg manager sub">Thinking…</div>' : '');
   if (stick) log.scrollTop = log.scrollHeight;
   $('mchatIdeas').innerHTML = msgs.length ? '' : IDEAS.map((t) => `<button type="button" data-idea="${esc(t)}">${esc(t)}</button>`).join('');
+  const L = mchat.launches || [], ST = { pending: ['wait', 'waiting for your Mac'], claimed: ['wait', 'opening…'], started: ['ok', 'window opened'], failed: ['no', 'failed'] };
+  $('mchatIdeas').innerHTML += L.length ? `<div style="width:100%;margin-top:4px"><div class="sub" style="font-weight:700;margin-bottom:4px">Sessions it started</div>${L.slice(0, 5).map((l) => `
+    <div class="sub" style="display:flex;gap:8px;align-items:baseline;flex-wrap:wrap"><span class="chip ${ST[l.status][0]}">${ST[l.status][1]}</span>
+      <code>${esc(l.folder)}</code> <span>${esc(l.prompt.slice(0, 90))}</span>${l.status === 'failed' && l.note ? ` <span>· ${esc(l.note)}</span>` : ''} <span>· ${fmtTime(l.at)}</span></div>`).join('')}</div>` : '';
   const waitedLong = mchat.busy && mchatBusySince && Date.now() - mchatBusySince > 20000;
   $('mchatNote').innerHTML = !mchat.managed ? 'Switch on at least one conversation above: the manager only knows about those.'
     : waitedLong && !mchat.macListening ? '⚠ No Mac is listening. On your Mac run <code>~/.agent-tracker/agent-cal.sh enable-manager</code> (and check that <code>claude</code> is installed there).'

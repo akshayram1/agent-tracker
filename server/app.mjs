@@ -119,8 +119,8 @@ export function createApp() {
       const users = new Users(db, cfg);
       await users.ensureOwner();
       const manager = new Manager(db);
-      const tracker = new Tracker(db), approvals = new Approvals(db, manager);
-      return { tracker, users, inbox: new Inbox(db), approvals, manager, chat: new ManagerChat(db, manager, approvals, tracker) };
+      const tracker = new Tracker(db), approvals = new Approvals(db, manager), inbox = new Inbox(db);
+      return { tracker, users, inbox, approvals, manager, chat: new ManagerChat(db, manager, approvals, tracker, inbox) };
     })
     .catch((e) => { ready = undefined; throw e; }));
 
@@ -196,6 +196,8 @@ export function createApp() {
           return send(res, 202, { ok: true, n });
         }
         const session = await tracker.ingest(payload, who.id);
+        // a session the manager started: its hooks carry the launch id, which hands the session to the manager
+        if (session && payload.launch && /^\d+$/.test(String(payload.launch))) await chat.bindLaunch(who.id, Number(payload.launch), session);
         return send(res, 202, { ok: true, session });
       }
 
@@ -249,7 +251,16 @@ export function createApp() {
       if (path === '/api/manager/chat/claim' && req.method === 'GET') {
         const who = await tokenUser(req, users);
         if (!who) return send(res, 401, { error: 'bad token' });
-        return send(res, 200, await chat.claim(who.id));
+        let roots = null;
+        try { roots = url.searchParams.has('roots') ? JSON.parse(url.searchParams.get('roots')) : null; } catch { /* ignore */ }
+        return send(res, 200, await chat.claim(who.id, roots));
+      }
+      if (path === '/api/manager/launch/done' && req.method === 'POST') {
+        const who = await tokenUser(req, users);
+        if (!who) return send(res, 401, { error: 'bad token' });
+        const { id, ok, note } = await readJson(req);
+        await chat.launchDone(who.id, Number(id), Boolean(ok), note);
+        return send(res, 200, { ok: true });
       }
       if (path === '/api/manager/chat/answer' && req.method === 'POST') {
         const who = await tokenUser(req, users);
@@ -317,7 +328,7 @@ export function createApp() {
         if (req.method === 'POST' && path === '/api/manager/sessions') {
           const { session, on } = await readJson(req); await manager.setManaged(me.id, String(session || ''), Boolean(on)); return send(res, 200, { ok: true });
         }
-        if (req.method === 'GET' && path === '/api/manager/chat') return send(res, 200, await chat.list(me.id));
+        if (req.method === 'GET' && path === '/api/manager/chat') return send(res, 200, { ...(await chat.list(me.id)), launches: await chat.launches(me.id) });
         if (req.method === 'POST' && path === '/api/manager/chat') return send(res, 201, await chat.send(me.id, (await readJson(req)).text));
         if (req.method === 'POST' && path === '/api/manager/chat/clear') { await chat.clear(me.id); return send(res, 200, { ok: true }); }
         if (req.method === 'GET' && path === '/api/manager/log') return send(res, 200, await manager.log(me.id, Number(url.searchParams.get('limit')) || 50));

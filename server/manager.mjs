@@ -15,29 +15,31 @@ export class Manager {
   constructor(db) { this.db = db; }
 
   async settings(uid) {
-    const [r] = await this.db.query('SELECT mode, classes, engine, instructions FROM manager_settings WHERE user_id = $1', [uid]);
+    const [r] = await this.db.query('SELECT mode, classes, engine, instructions, spawn, mac_roots FROM manager_settings WHERE user_id = $1', [uid]);
     const saved = parse(r?.classes);
     const classes = {};
     for (const k of Object.keys(CLASSES)) classes[k] = typeof saved[k] === 'boolean' ? saved[k] : DEFAULT_CLASSES[k];
-    return { mode: r?.mode || 'suggest', classes, engine: r?.engine || 'rules', instructions: r?.instructions || '' };
+    let macRoots = [];
+    try { macRoots = JSON.parse(r?.mac_roots || '[]'); } catch { /* keep empty */ }
+    return { mode: r?.mode || 'suggest', classes, engine: r?.engine || 'rules', instructions: r?.instructions || '', spawn: Boolean(r?.spawn), macRoots };
   }
 
-  async setSettings(uid, { mode, classes, engine, instructions }) {
+  async setSettings(uid, { mode, classes, engine, instructions, spawn }) {
     const cur = await this.settings(uid);
     if (mode !== undefined && !MODES.has(mode)) throw err(400, 'mode must be off, suggest or auto');
     if (engine !== undefined && !ENGINES.has(engine)) throw err(400, 'engine must be rules or claude');
     if (instructions !== undefined && String(instructions).length > MAX_INSTRUCTIONS) throw err(400, `instructions are limited to ${MAX_INSTRUCTIONS} characters`);
     const next = { mode: mode ?? cur.mode, classes: { ...cur.classes }, engine: engine ?? cur.engine,
-      instructions: instructions === undefined ? cur.instructions : String(instructions).trim() };
+      instructions: instructions === undefined ? cur.instructions : String(instructions).trim(), spawn: spawn === undefined ? cur.spawn : Boolean(spawn) };
     for (const [k, v] of Object.entries(classes || {})) {
       if (!(k in CLASSES)) throw err(400, `unknown class ${k}`);
       next.classes[k] = Boolean(v);
     }
     await this.db.query(
-      `INSERT INTO manager_settings (user_id, mode, classes, engine, instructions) VALUES ($1, $2, $3, $4, $5)
-       ON CONFLICT (user_id) DO UPDATE SET mode = EXCLUDED.mode, classes = EXCLUDED.classes, engine = EXCLUDED.engine, instructions = EXCLUDED.instructions`,
-      [uid, next.mode, JSON.stringify(next.classes), next.engine, next.instructions]);
-    return next;
+      `INSERT INTO manager_settings (user_id, mode, classes, engine, instructions, spawn) VALUES ($1, $2, $3, $4, $5, $6)
+       ON CONFLICT (user_id) DO UPDATE SET mode = EXCLUDED.mode, classes = EXCLUDED.classes, engine = EXCLUDED.engine, instructions = EXCLUDED.instructions, spawn = EXCLUDED.spawn`,
+      [uid, next.mode, JSON.stringify(next.classes), next.engine, next.instructions, next.spawn]);
+    return { ...next, macRoots: cur.macRoots };
   }
 
   async rules(uid) {
@@ -176,5 +178,6 @@ export class Manager {
     await q('DELETE FROM manager_settings WHERE user_id = $1', [uid]);
     await q('DELETE FROM manager_sessions WHERE user_id = $1', [uid]);
     await q('DELETE FROM manager_chat WHERE user_id = $1', [uid]);
+    await q('DELETE FROM manager_launches WHERE user_id = $1', [uid]);
   }
 }

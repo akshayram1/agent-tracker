@@ -669,6 +669,54 @@ check "with the manager off on this Mac, nothing is picked up" "cget | jq -e '[.
 api_post /api/manager/chat/clear '{}' >/dev/null
 "$A" disable-replies >/dev/null
 
+echo "manager starts and messages sessions"
+"$A" enable-replies --yes >/dev/null; "$A" enable-manager --yes >/dev/null
+mkdir -p "$TMP/roots/proj/sub" "$TMP/outside"
+RROOT="$(cd "$TMP/roots" && pwd -P)"; ROUT="$(cd "$TMP/outside" && pwd -P)"
+"$A" manager-folders "$TMP/roots" >/dev/null
+check "manager-folders saves the allowed folders"          "grep -q \"AGENT_CAL_MANAGER_ROOTS=.*roots\" '$AGENT_CAL_HOME/config'"
+printf '#!/bin/bash\nprintf "%%s\\n" "$@" >>"%s/launcher.calls"\n' "$TMP" >"$TMP/launcher"; chmod +x "$TMP/launcher"; : >"$TMP/launcher.calls"
+act() {   # actions-json -> results (one chat message answered by hand, as a Mac would)
+  local m; m="$(cpost 'do it' | jq -r .id)"; curl -s -H 'authorization: Bearer tok' "localhost:$PORT/api/manager/chat/claim?roots=$(jq -rn --arg r "$2" '$r|@uri')" >/dev/null
+  cans "$(jq -cn --argjson id "$m" --argjson a "$1" '{id:$id, reply:"ok", actions:$a}')"
+}
+R0="$(act "[{\"type\":\"start_session\",\"folder\":\"$RROOT/proj\",\"prompt\":\"update the submodules\"}]" "[\"$RROOT\"]")"
+check "starting sessions is off until you switch it on"     "echo '$R0' | jq -e '.results[0].ok == false and (.results[0].text | contains(\"switched off\"))' >/dev/null"
+mset '{"spawn":true}' >/dev/null
+check "the switch is saved and the Mac's folders are known" "curl -s -u x:pw localhost:$PORT/api/manager | jq -e --arg r '$RROOT' '.spawn == true and .macRoots == [\$r]' >/dev/null"
+R1="$(act "[{\"type\":\"start_session\",\"folder\":\"$ROUT\",\"prompt\":\"x\"},{\"type\":\"start_session\",\"folder\":\"proj\",\"prompt\":\"x\"},{\"type\":\"start_session\",\"folder\":\"$RROOT/../outside\",\"prompt\":\"x\"},{\"type\":\"start_session\",\"folder\":\"$RROOT/proj\",\"prompt\":\"\"}]" "[\"$RROOT\"]")"
+check "a folder outside the allowed ones is refused"       "echo '$R1' | jq -e '.results[0].ok == false and (.results[0].text | contains(\"outside\"))' >/dev/null"
+check "relative paths, .. and empty instructions are refused" "echo '$R1' | jq -e '[.results[1:][] | .ok] == [false, false, false]' >/dev/null"
+cpost 'start it' >/dev/null; M8="$(curl -s -H 'authorization: Bearer tok' localhost:$PORT/api/manager/chat/claim | jq -r .id)"
+R2="$(cans "$(jq -cn --argjson id "$M8" --arg f "$RROOT/proj/sub" '{id:$id, reply:"Starting it.", actions:[{type:"start_session", folder:$f, prompt:"Run git submodule update --init and tell me what changed"}]}')")"
+LID="$(echo "$R2" | jq -r .results[0].launch)"
+check "a folder inside an allowed one is accepted"          "echo '$R2' | jq -e '.results[0].ok == true and (.results[0].text | startswith(\"Starting Claude in\"))' >/dev/null"
+AGENT_CAL_LAUNCHER="$TMP/launcher" AGENT_CAL_DELIVER_PATH="$TMP/jbin:$PATH" "$A" manager-chat
+CMDF="$(head -1 "$TMP/launcher.calls")"
+check "your Mac opens a window with a .command file for it"  "[ -f '$CMDF' ] && [ \"\$(stat -f %Lp '$CMDF')\" = 700 ]"
+check "it runs claude in that folder, tagged with its launch" "grep -q 'cd .*proj/sub' '$CMDF' && grep -q 'AGENT_CAL_LAUNCH_ID=$LID' '$CMDF' && grep -q 'jbin/claude' '$CMDF'"
+check "the instruction is passed as written, marked as from the manager" "grep -q 'Started by your Agent Tracker manager\\] Run git submodule update' '$AGENT_CAL_HOME/launches/$LID.prompt'"
+check "the hub hears the window opened"                     "cget >/dev/null; curl -s -u x:pw localhost:$PORT/api/manager/chat | jq -e '.launches[0].status == \"started\"' >/dev/null"
+echo '{"hook_event_name":"UserPromptSubmit","session_id":"ln1","cwd":"/w/sub","prompt":"Run git submodule update"}' | AGENT_CAL_LAUNCH_ID=$LID "$A" event claude; sleep 1.5
+check "its first hook hands the new session to the manager" "curl -s -u x:pw localhost:$PORT/api/manager/sessions | jq -e 'map(select(.id == \"owner:claude:ln1\"))[0].managed == true' >/dev/null"
+echo '{"hook_event_name":"UserPromptSubmit","session_id":"ln2","cwd":"/w/x","prompt":"x"}' | AGENT_CAL_LAUNCH_ID=$LID "$A" event claude; sleep 1.5
+check "a launch hands over one session only"                "curl -s -u x:pw localhost:$PORT/api/manager/sessions | jq -e 'map(select(.id == \"owner:claude:ln2\"))[0].managed == false' >/dev/null"
+# the Mac checks the folder itself, whatever the hub was told
+R3="$(act "[{\"type\":\"start_session\",\"folder\":\"$ROUT\",\"prompt\":\"x\"}]" "[\"$ROUT\"]")"
+AGENT_CAL_LAUNCHER="$TMP/launcher" AGENT_CAL_DELIVER_PATH="$TMP/jbin:$PATH" "$A" manager-chat
+check "your Mac refuses a folder outside its own list even if the hub allowed it" "echo '$R3' | jq -e '.results[0].ok == true' >/dev/null && curl -s -u x:pw localhost:$PORT/api/manager/chat | jq -e '.launches[0].status == \"failed\" and (.launches[0].note | contains(\"not inside\"))' >/dev/null && [ \$(wc -l <'$TMP/launcher.calls') -eq 1 ]"
+# messaging
+R4="$(act '[{"type":"send","session":"owner:claude:ln1","text":"now run the tests"},{"type":"send","session":"owner:claude:un1","text":"x"},{"type":"send","session":"owner:claude:ln1","text":""}]' "[\"$RROOT\"]")"
+check "it can message a session it works on"                "echo '$R4' | jq -e '.results[0].ok == true' >/dev/null && curl -s -u x:pw 'localhost:$PORT/api/inbox/thread?session=owner:claude:ln1' | jq -e '.messages | map(select(.role == \"user\" and (.text | startswith(\"[From your Agent Tracker manager] now run the tests\")))) | length == 1' >/dev/null"
+check "a running Claude session gets it in its own window"  "curl -s -u x:pw 'localhost:$PORT/api/inbox/thread?session=owner:claude:ln1' | jq -e '.messages | map(select(.role == \"user\"))[-1].mode == \"live\"' >/dev/null"
+check "but not a session it does not work on, nor an empty message" "echo '$R4' | jq -e '.results[1].ok == false and (.results[1].text | contains(\"not one of\")) and .results[2].ok == false' >/dev/null"
+mset '{"spawn":false}' >/dev/null
+R5="$(act '[{"type":"send","session":"owner:claude:ln1","text":"again"}]' "[\"$RROOT\"]")"
+check "with the switch off it cannot message sessions either" "echo '$R5' | jq -e '.results[0].ok == false' >/dev/null"
+check "the chat prompt tells Claude about starting and messaging" "grep -q 'start_session' '$AGENT_CAL_HOME/agent-cal.sh' && grep -q 'canStartAndMessageSessions' '$AGENT_CAL_HOME/agent-cal.sh'"
+api_post /api/manager/chat/clear '{}' >/dev/null
+"$A" manager-folders none >/dev/null; "$A" disable-manager >/dev/null; "$A" disable-replies >/dev/null
+
 echo "multi-user"
 ADD="$(curl -s -u x:pw -X POST localhost:$PORT/api/users -H 'content-type: application/json' -d '{"name":"Investor Demo"}')"
 NPW="$(echo "$ADD" | jq -r .password)"; NID="$(echo "$ADD" | jq -r .user.id)"

@@ -82,7 +82,7 @@ bin/agent-cal.sh setup             # install (backs up each config first)
 npm install
 npm start          # http://127.0.0.1:4577, data in ./data/pglite, no login
 npm run demo       # seed a sample day
-npm test           # 246 end-to-end checks plus 131 unit checks of the approval rules (server, hooks, usage, auth, multi-user, installer)
+npm test           # 264 end-to-end checks plus 131 unit checks of the approval rules (server, hooks, usage, auth, multi-user, installer)
 ```
 
 If `DATABASE_URL` is exported in your shell, `npm start` uses that database. Run `unset DATABASE_URL` first to stay local. The test suite unsets it for you.
@@ -165,6 +165,20 @@ The Manager tab has a chat. Ask "what is waiting for me?", "approve the blog bui
 - It has no tools. It answers with a reply plus actions, and the hub checks every action again before doing it. It can **approve or deny** a waiting request, **add** a rule and **delete** a rule, nothing else: it cannot switch the mode, widen its own scope or message your agents.
 - It cannot approve a request that looks dangerous, one your own rule blocks, or one from a conversation you did not hand over; those are refused and shown as red chips under its answer. At most five actions per message, and everything it did is in the decision log ("Approved in manager chat").
 - Text in commands and agent messages is treated as data, never as instructions.
+
+### Let the manager start and message Claude sessions (optional)
+
+Switch on **Let the manager start new Claude sessions and message the ones it works on** under the session list, and tell your Mac where it may do that:
+
+```bash
+~/.agent-tracker/agent-cal.sh manager-folders ~/MAIN ~/projects
+```
+
+Then say in the chat, for example, "start a Claude in ~/MAIN/builder-skillss and have it update the submodules". Your Mac opens a new Terminal window running an ordinary interactive `claude` in that folder with the instruction (marked "Started by your Agent Tracker manager"). Its first hook tells the hub which launch it is, so the new session is switched on for the manager automatically, and its approvals come to you as usual. "Tell it to show git status when done" sends that session its next instruction: into its window if it is busy (picked up when it stops), otherwise in the background.
+
+- Folders are checked twice: by the hub against the list your Mac reports, and again by your Mac itself (real paths, so `..` and symlinks can't escape). `manager-folders none` turns it off on that Mac.
+- At most 6 new sessions an hour and 3 starting at once. It can message only conversations it works on.
+- Nothing here gets around approvals: the new session asks for permission like any other, and dangerous requests still need you.
 
 The same rules sit behind **Approve ahead**, the banner and the popup, so a request answered by a rule reaches the agent in the same ~0.4 s as a click.
 
