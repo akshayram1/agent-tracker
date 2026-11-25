@@ -214,6 +214,22 @@ const SCHEMA = `
   CREATE INDEX IF NOT EXISTS manager_launches_user ON manager_launches(user_id, status);                           -- a Mac with the manager on last asked for chat messages
 `;
 
+// Supabase also serves every table in "public" over its REST API to the anon and authenticated roles. The hub never uses
+// that API (it connects as the table owner, which RLS does not restrict), so: row-level security on with no policies, and no
+// grants for those roles. Runs on every start, so tables added later are covered too. Skipped where those roles don't exist.
+const LOCKDOWN = `
+DO $$ DECLARE t text; BEGIN
+  FOR t IN SELECT c.relname FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
+            WHERE n.nspname = 'public' AND c.relkind IN ('r', 'p') AND NOT c.relrowsecurity LOOP
+    EXECUTE format('ALTER TABLE public.%I ENABLE ROW LEVEL SECURITY', t);
+  END LOOP;
+  IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'anon') AND EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'authenticated') THEN
+    REVOKE ALL ON ALL TABLES IN SCHEMA public FROM anon, authenticated;
+    REVOKE ALL ON ALL SEQUENCES IN SCHEMA public FROM anon, authenticated;
+  END IF;
+END $$;
+`;
+
 const INT8 = 20;
 const toNumber = (v) => (v === null ? null : Number(v));
 
@@ -226,6 +242,7 @@ async function openPostgres(url) {
   });
   const wrap = (c) => (text, params = []) => c.unsafe(text, params).then((r) => [...r]);
   await sql.unsafe(SCHEMA);
+  await sql.unsafe(LOCKDOWN);
   return { query: wrap(sql), tx: (fn) => sql.begin((t) => fn(wrap(t))), close: () => sql.end() };
 }
 
