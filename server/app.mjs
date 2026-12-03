@@ -39,31 +39,34 @@ const escHtml = (s) => String(s).replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<':
 const loginPage = (error = '') => `<!doctype html>
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Agent Tracker · Sign in</title>
+<link rel="preconnect" href="https://fonts.googleapis.com"><link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Libre+Caslon+Display&family=Libre+Caslon+Text:wght@400;700&display=swap">
 <style>
-  :root { color-scheme: light dark; --bg:#f4f3ef; --panel:#fff; --ink:#1b1a18; --muted:#6b6860; --line:#e3e0d8; --accent:#d4683f; --alert:#d23b3b; }
-  @media (prefers-color-scheme: dark) { :root { --bg:#0f0e0d; --panel:#1a1917; --ink:#eeece6; --muted:#9a968c; --line:#2e2c29; --accent:#e8875f; --alert:#f06565; } }
+  @font-face { font-family: "Departure Mono"; font-display: swap;
+    src: url("https://cdn.jsdelivr.net/gh/rektdeckard/departure-mono@1.500/public/assets/DepartureMono-Regular.woff2") format("woff2"); }
+  :root { color-scheme: light; --bg:#ECE5D3; --panel:#E5DECB; --line:#CFC6B0; --line-2:#B3AB97; --ink:#1B1A17; --muted:#5E584C; --signal:#B8322A; }
+  @media (prefers-color-scheme: dark) { :root { color-scheme: dark; --bg:#1B1A17; --panel:#25231F; --line:#3A362F; --line-2:#514C42; --ink:#ECE5D3; --muted:#A39B87; --signal:#C4352D; } }
   * { box-sizing: border-box; }
-  body { margin:0; min-height:100vh; display:grid; place-items:center; padding:16px; color:var(--ink);
-    background: radial-gradient(1200px 500px at 50% -10%, color-mix(in srgb, var(--accent) 16%, transparent), transparent 70%), var(--bg);
-    font:15px/1.5 -apple-system,BlinkMacSystemFont,"Segoe UI",Inter,system-ui,sans-serif; }
-  .card { width:100%; max-width:380px; background:var(--panel); border:1px solid var(--line); border-radius:18px; padding:30px 28px;
-    box-shadow: 0 20px 60px rgba(0,0,0,.12); }
-  .logo { width:40px; height:40px; border-radius:11px; background:linear-gradient(135deg, var(--accent), #b9512c); display:grid; place-items:center; margin-bottom:16px; }
-  h1 { margin:0 0 4px; font-size:21px; letter-spacing:-.02em; } p { margin:0 0 20px; color:var(--muted); font-size:13.5px; }
+  html { background: var(--bg); }
+  body { margin:0; min-height:100vh; display:grid; place-items:center; padding:16px; color:var(--ink); background:var(--bg);
+    font:15px/1.42 "Libre Caslon Text", Georgia, serif; -webkit-font-smoothing:antialiased; }
+  .card { width:100%; max-width:380px; background:var(--panel); border:1px solid var(--line); border-radius:10px; padding:30px 28px; }
+  .lockup { display:flex; align-items:center; gap:9px; margin-bottom:10px; }
+  .lockup svg { width:20px; height:20px; } .ink { fill:var(--ink); } .madder { fill:var(--signal); }
+  h1 { margin:0; font:400 30px/1 "Libre Caslon Display", "Libre Caslon Text", Georgia, serif; } p { margin:0 0 22px; color:var(--muted); }
   input[type=password] { width:100%; padding:12px 14px; font:inherit; color:var(--ink); background:var(--bg);
-    border:1px solid var(--line); border-radius:10px; letter-spacing:.04em; }
-  input[type=password]:focus { outline:3px solid color-mix(in srgb, var(--accent) 35%, transparent); border-color:var(--accent); }
-  button { margin-top:12px; width:100%; padding:12px; font:inherit; font-weight:650; color:#fff;
-    background:linear-gradient(135deg, var(--accent), #b9512c); border:0; border-radius:10px; cursor:pointer; }
-  button:hover { filter:brightness(1.05); }
-  .err { color:var(--alert); font-size:13px; margin:10px 0 0; }
-  .foot { margin-top:18px; font-size:12px; color:var(--muted); text-align:center; }
+    border:1px solid var(--line-2); border-radius:4px; letter-spacing:.04em; }
+  input[type=password]:focus { outline:2px solid var(--signal); outline-offset:1px; }
+  button { margin-top:12px; width:100%; padding:12px; font:inherit; color:var(--bg); background:var(--ink); border:0; border-radius:4px; cursor:pointer; }
+  button:hover { background:color-mix(in srgb, var(--ink) 86%, var(--bg)); }
+  .err { color:var(--signal); font:11px/1.4 "Departure Mono", ui-monospace, monospace; margin:10px 0 0; }
+  .foot { margin-top:18px; font:11px/1.4 "Departure Mono", ui-monospace, monospace; color:var(--muted); text-align:center; }
   .sr { position:absolute; left:-9999px; }
 </style></head>
 <body>
 <form class="card" method="post" action="/login">
-  <div class="logo"><svg width="22" height="22" viewBox="0 0 32 32" fill="none" stroke="#fff" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"><path d="M5 21l6-10 5 8 4-5 7 8"/></svg></div>
-  <h1>Agent Tracker</h1>
+  <div class="lockup"><svg viewBox="0 0 18 18" aria-hidden="true"><rect class="ink" x="0" y="2" width="9" height="3"/><rect class="ink" x="4" y="7.5" width="12" height="3"/><rect class="ink" x="2" y="13" width="6" height="3"/><rect class="madder" x="12" y="12" width="5" height="5"/></svg>
+  <h1>Agent Tracker</h1></div>
   <p>See what Claude Code, Cursor and Codex are doing, and when they need you.</p>
   <input class="sr" type="text" name="username" value="agent-tracker" autocomplete="username" tabindex="-1" aria-hidden="true">
   <input type="password" name="password" placeholder="Your access password" autocomplete="current-password" autofocus required>
