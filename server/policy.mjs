@@ -32,7 +32,7 @@ const DANGER = [
   [/\b(curl|wget)\b[^;&|]*(\s-d\b|\s--data|\s-F\b|\s--form|\s-T\b|\s--upload-file|\s-X\s*(POST|PUT|DELETE|PATCH))/i, 'sends data to a server'],
   [/\bsudo\b|\bdoas\b/, 'runs as administrator (sudo)'],
   [/\bchmod\s+(-R|[0-7]*7[0-7]*\s+\/)|\bchown\s+-R/, 'changes permissions broadly'],
-  [/\bmkfs\b|\bdd\s+if=|>\s*\/dev\/|\bdiskutil\s+(erase|partition)/, 'writes to a disk or device'],
+  [/\bmkfs\b|\bdd\s+if=|>\s*\/dev\/(?!(null|stdout|stderr|tty|fd\/\d)\b)|\bdiskutil\s+(erase|partition)/, 'writes to a disk or device'],
   [/:\(\)\s*\{/, 'fork bomb'],
   [/\b(drop|truncate)\s+(table|database|schema)\b|\bdelete\s+from\b/i, 'destructive SQL'],
   [/\b(kubectl|helm|oc)\s+(delete|uninstall|drain)\b|\bterraform\s+(destroy|apply)\b|\bpulumi\s+(destroy|up)\b/, 'changes live infrastructure'],
@@ -43,6 +43,10 @@ const DANGER = [
   [/\b(printenv|env|set)\b\s*(\||$)|\bcat\s+\S*(\.env|id_rsa|\.aws|\.ssh)/, 'prints secrets'],
   [/\beval\b|\bbase64\s+(-d|--decode)[^|]*\|\s*(ba)?sh/, 'runs a hidden command'],
 ];
+
+// Danger that a manager running a whole session for you (a goal) may still judge for itself, because it is routine in real
+// projects (calling an API with curl). Every other pattern above, and secrets and agent configuration, is extreme: it always reaches you.
+const SOFT_DANGER = new Set(['sends data to a server']);
 
 const SAFE_BASH_FIRST = new Set([
   'ls', 'pwd', 'cat', 'head', 'tail', 'wc', 'echo', 'grep', 'rg', 'which', 'whoami', 'date', 'uname', 'file', 'stat',
@@ -63,6 +67,9 @@ export function dangerOf({ tool, detail }) {
   if (WRITE_TOOLS.has(tool) && CONTROL_PATH.test(d)) return 'edits repository or agent configuration';
   return null;
 }
+
+/** True when the danger is one only you may settle, even if the manager runs this session for you. */
+export function isExtreme(why) { return Boolean(why) && !SOFT_DANGER.has(why); }
 
 /** A shell command with no way to chain, redirect or substitute, running one known read-only program. */
 export function isSafeBash(cmd) {
@@ -126,7 +133,7 @@ export function classify(req, classes = DEFAULT_CLASSES, rules = []) {
   if (askRule) return { verdict: 'ask', risk: 'normal', rule: `custom:${askRule.id}`, reason: askRule.note || 'your rule says to always check this one' };
 
   const danger = dangerOf(req);
-  if (danger) return { verdict: 'ask', risk: 'danger', rule: null, reason: `looks risky: ${danger}` };
+  if (danger) return { verdict: 'ask', risk: 'danger', extreme: isExtreme(danger), rule: null, reason: `looks risky: ${danger}` };
 
   const allowRule = own('allow');
   if (allowRule) return { verdict: 'allow', risk: 'low', rule: `custom:${allowRule.id}`, reason: allowRule.note || `your rule allows ${allowRule.tool} ${allowRule.kind} "${allowRule.pattern}"` };

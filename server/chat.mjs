@@ -6,7 +6,11 @@
 // If you switch it on, it may also start new Claude sessions (only in folders your Mac allows) and message the ones it works on.
 // Autopilot: every time a session it started stops, that session's last message comes back here as a chat item ('session'),
 // and the manager answers it on its own: the next instruction for that session, or a note to you that it is done or needs you.
-// It can only message that one session from such an item, at most MAX_AUTO times, and you can switch it off per session.
+// It can only message that one session from such an item (or close its goal as done / needs you), at most MAX_AUTO times,
+// and you can switch it off per session.
+// Goals: any session you handed the manager can have a goal. The manager then drives it end to end: it answers the session's
+// permission requests (all but the extreme ones, see policy.mjs), gives it the next instruction whenever it stops, tells you when
+// the goal is reached or it needs you, and keeps a journal of everything it did so it can explain what happened.
 const MAX_TEXT = 1500;
 const MAX_ACTIONS = 5;
 const WORK_TTL_MS = 3 * 60_000;        // a message a Mac claimed but never answered goes back to the queue
@@ -29,7 +33,7 @@ const clip = (s, n) => String(s ?? '').slice(0, n);
 const ago = (t, now) => { const m = Math.max(0, Math.round((now - t) / 60000)); return m < 1 ? 'just now' : m < 60 ? `${m} min ago` : `${Math.round(m / 60)} h ago`; };
 
 export class ManagerChat {
-  constructor(db, manager, approvals, tracker, inbox) { this.db = db; this.manager = manager; this.approvals = approvals; this.tracker = tracker; this.inbox = inbox; }
+  constructor(db, manager, approvals, tracker, inbox) { this.db = db; this.manager = manager; this.approvals = approvals; this.tracker = tracker; this.inbox = inbox; this.maxTurns = MAX_AUTO; }
 
   async list(uid, limit = 60) {
     const rows = await this.db.query(
@@ -92,12 +96,15 @@ export class ManagerChat {
       .map((r) => ({ role: r.role === 'session' ? 'a session you started reported' : r.role, text: clip(r.text, 600) }));
     const out = { hot, launches, id: Number(m.id), kind: m.role === 'session' ? 'session' : 'user', text: m.text, history, context: await this.snapshot(uid) };
     if (m.role === 'session') {
-      const [l] = await this.db.query('SELECT goal, prompt, folder, auto_turns FROM manager_launches WHERE id = $1 AND user_id = $2', [m.launch_id, uid]);
+      const [l] = m.launch_id ? await this.db.query('SELECT goal, prompt, folder FROM manager_launches WHERE id = $1 AND user_id = $2', [m.launch_id, uid]) : [];
+      const [sess] = await this.db.query('SELECT cwd FROM sessions WHERE id = $1', [m.session_id]);
+      const g = await this.manager.goalOf(uid, m.session_id);
       out.session = m.session_id;
-      out.goal = l?.goal || l?.prompt || '';
-      out.folder = l?.folder || '';
-      out.turn = l?.auto_turns || 0;
+      out.goal = g?.goal || l?.goal || l?.prompt || '';
+      out.folder = l?.folder || sess?.cwd || '';
+      out.turn = g?.turns || 0;
       out.maxTurns = MAX_AUTO;
+      out.journal = (await this.manager.journal(uid, m.session_id, 14)).map((j) => `${ago(j.at, now)}: ${j.text}`);
     }
     return out;
   }
@@ -121,6 +128,12 @@ export class ManagerChat {
       const [last] = await this.db.query(`SELECT text FROM inbox WHERE user_id = $1 AND session_id = $2 AND role = 'agent' ORDER BY at DESC, id DESC LIMIT 1`, [uid, s.id]);
       out.sessions.push({ ref: s.id, folder: s.cwd || '', agent: s.agent, project: s.project, state: s.state, task: clip(s.task, 160), latestAction: clip(s.summary, 160),
         lastActive: ago(s.lastAt, now), lastMessage: clip(last?.text, 400), tokens: s.tokens, costUsd: Math.round((s.cost || 0) * 100) / 100 });
+      const g = await this.manager.goalOf(uid, s.id);
+      if (g) {
+        const cur = out.sessions[out.sessions.length - 1];
+        cur.goal = g.goal; cur.goalStatus = g.status === 'needs_you' ? 'needs you' : g.status; cur.goalPaused = !g.auto; cur.automaticTurns = `${g.turns} of ${MAX_AUTO}`; cur.goalNote = g.note;
+        cur.whatHappened = (await this.manager.journal(uid, s.id, 12)).map((j) => `${ago(j.at, now)}: ${j.text}`);
+      }
     }
     for (const a of (await this.approvals.pending(uid)).filter((x) => ids.has(x.session))) {
       out.waitingForYou.push({ id: a.id, project: a.project, tool: a.tool, command: clip(a.detail, 300), looksRisky: a.risk === 'danger',
@@ -147,6 +160,8 @@ export class ManagerChat {
     const ctx = m.role === 'session' ? { auto: m.session_id } : { goal: m.text };
     for (const a of (Array.isArray(actions) ? actions : []).slice(0, m.role === 'session' ? 1 : MAX_ACTIONS)) results.push(await this.run(uid, a, ctx));
     const text = clip(String(reply ?? '').trim(), 3000) || (results.length ? 'Done.' : 'I have nothing to add.');
+    // a report that led to nothing: the session sits idle until you act, so say so in its story
+    if (m.role === 'session' && !results.some((r) => r.ok)) await this.manager.note(uid, m.session_id, 'note', `Manager sent nothing: ${clip(text, 300)}`);
     await this.db.query(`INSERT INTO manager_chat (user_id, role, text, at, actions) VALUES ($1, 'manager', $2, $3, $4)`, [uid, text, Date.now(), JSON.stringify(results)]);
     await this.db.query(`UPDATE manager_chat SET status = 'done' WHERE id = $1`, [id]);
     return { ok: true, results };
@@ -185,6 +200,7 @@ export class ManagerChat {
     const s = (await this.tracker.sessions(uid, Date.now(), 14 * 24 * 3600 * 1000)).find((x) => x.id === sid);
     const live = s?.agent === 'claude' && (forceLive || ['running', 'waiting'].includes(s?.state));
     await this.inbox.reply(uid, sid, `${MGR_PREFIX}${body}`, live ? 'live' : 'background');
+    await this.manager.note(uid, sid, 'sent', `Told it: ${clip(body, 400)}`);
     return { text: `Sent to ${s?.project || 'the session'} ${forceLive ? '(into its window)' : live ? '(its window picks it up when it stops)' : '(in the background)'}` };
   }
 
@@ -201,13 +217,25 @@ export class ManagerChat {
     const r = await this.db.query(
       `UPDATE manager_launches SET session_id = $3 WHERE id = $1 AND user_id = $2 AND status IN ('claimed', 'started') AND session_id IS NULL AND at > $4 RETURNING id`,
       [launchId, uid, sessionId, Date.now() - BIND_MS]);
-    if (r.length) await this.manager.setManaged(uid, sessionId, true);
+    if (!r.length) return;
+    await this.manager.setManaged(uid, sessionId, true);
+    const [l] = await this.db.query('SELECT goal, prompt, auto FROM manager_launches WHERE id = $1', [launchId]);
+    const goal = clip(l?.goal || l?.prompt, 1500);
+    if (!goal) return;
+    await this.db.query(
+      `UPDATE manager_sessions SET goal = $3, goal_status = 'active', goal_auto = $4, goal_turns = 0, goal_note = NULL, goal_at = $5 WHERE user_id = $1 AND session_id = $2`,
+      [uid, sessionId, goal, Boolean(l?.auto ?? true), Date.now()]);
+    await this.manager.note(uid, sessionId, 'goal', `Started by the manager. Goal: ${clip(goal, 300)}`);
   }
 
   async launches(uid) {
-    return (await this.db.query(`SELECT id, folder, prompt, status, note, at, session_id, auto, auto_turns FROM manager_launches WHERE user_id = $1 ORDER BY id DESC LIMIT 10`, [uid]))
+    return (await this.db.query(
+      `SELECT l.id, l.folder, l.prompt, l.status, l.note, l.at, l.session_id, l.auto AS l_auto, l.auto_turns, ms.goal, ms.goal_status, ms.goal_auto, ms.goal_turns, ms.goal_note
+         FROM manager_launches l LEFT JOIN manager_sessions ms ON ms.user_id = l.user_id AND ms.session_id = l.session_id
+        WHERE l.user_id = $1 ORDER BY l.id DESC LIMIT 10`, [uid]))
       .map((l) => ({ id: Number(l.id), folder: l.folder, prompt: clip(l.prompt, 200), status: l.status, note: l.note || '', at: l.at, session: l.session_id,
-        auto: Boolean(l.auto), turns: Number(l.auto_turns) || 0, maxTurns: MAX_AUTO }));
+        auto: Boolean(l.goal ? l.goal_auto : l.l_auto), turns: Number(l.goal ? l.goal_turns : l.auto_turns) || 0, maxTurns: MAX_AUTO,
+        goalStatus: l.goal ? (l.goal_status || 'active') : null, goalNote: l.goal_note || '' }));
   }
 
   /** Is the manager still working on a report from this session? (its window keeps waiting for the next instruction) */
@@ -220,22 +248,60 @@ export class ManagerChat {
   /** Switch autopilot on or off for a session the manager started (on again = a fresh set of turns). */
   async setAuto(uid, id, on) {
     const r = await this.db.query(
-      `UPDATE manager_launches SET auto = $3, auto_turns = CASE WHEN $3 THEN 0 ELSE auto_turns END WHERE id = $1 AND user_id = $2 RETURNING id`, [id, uid, Boolean(on)]);
+      `UPDATE manager_launches SET auto = $3, auto_turns = CASE WHEN $3 THEN 0 ELSE auto_turns END WHERE id = $1 AND user_id = $2 RETURNING id, session_id`, [id, uid, Boolean(on)]);
     if (!r.length) throw err(404, 'no such session');
+    if (r[0].session_id) await this.setAutoFor(uid, r[0].session_id, on);
+  }
+
+  /** Pause or resume the manager on one session's goal (resuming starts a fresh set of turns and re-opens a goal that was waiting). */
+  async setAutoFor(uid, sessionId, on) {
+    const r = await this.db.query(
+      `UPDATE manager_sessions SET goal_auto = $3, goal_turns = CASE WHEN $3 THEN 0 ELSE goal_turns END,
+              goal_status = CASE WHEN $3 AND goal IS NOT NULL THEN 'active' ELSE goal_status END, goal_note = CASE WHEN $3 THEN NULL ELSE goal_note END
+        WHERE user_id = $1 AND session_id = $2 AND goal IS NOT NULL RETURNING session_id`, [uid, sessionId, Boolean(on)]);
+    if (r.length) await this.manager.note(uid, sessionId, 'goal', on ? 'Manager resumed driving this session.' : 'You paused the manager on this session.');
+    return r.length > 0;
+  }
+
+  /** Give a session a goal, or clear it with an empty one. Needs the switch that lets the manager message sessions. */
+  async setGoalFor(uid, sessionId, goal, auto = true) {
+    const sid = String(sessionId ?? '');
+    if (!(await this.manager.isManaged(uid, sid))) throw err(403, 'that is not one of the conversations the manager works on');
+    if (String(goal ?? '').trim() && !(await this.manager.settings(uid)).spawn) throw err(403, 'switch on "Let the manager start and message sessions" in the Manager tab first');
+    return this.manager.setGoal(uid, sid, goal, { auto });
+  }
+
+  /** Does the manager have a goal to drive on this session right now? (its window keeps waiting for the next instruction) */
+  async goalActive(uid, sessionId) {
+    const g = await this.manager.goalOf(uid, sessionId);
+    if (!g || g.status !== 'active' || !g.auto || g.turns >= MAX_AUTO) return false;
+    return (await this.manager.settings(uid)).spawn;
   }
 
   /**
-   * A session stopped and said `final`. If the manager started it and autopilot is on, queue that report for the manager,
-   * which then decides the session's next instruction by itself. Returns true when it queued one.
+   * A session stopped and said `final`. If the manager is driving it (it has a goal and the manager is not paused), queue that
+   * report for the manager, which then decides the session's next instruction by itself. Returns true when it queued one.
    */
   async sessionStopped(uid, sessionId, final) {
     const text = String(final ?? '').trim();
     if (!text || !sessionId) return false;
-    const [l] = await this.db.query(
-      `SELECT id, auto, auto_turns FROM manager_launches WHERE user_id = $1 AND session_id = $2 ORDER BY id DESC LIMIT 1`, [uid, sessionId]);
-    if (!l || !l.auto || l.auto_turns >= MAX_AUTO) return false;
+    const g = await this.manager.goalOf(uid, sessionId);
+    if (!g || g.status !== 'active' || !g.auto) return false;
     const settings = await this.manager.settings(uid);
-    if (!settings.spawn || !(await this.manager.isManaged(uid, sessionId))) return false;
+    if (!settings.spawn) return false;
+    if (g.turns >= MAX_AUTO) {
+      // out of automatic turns: it is yours now (said once, in the chat and in the session's story)
+      const hit = await this.db.query(
+        `UPDATE manager_sessions SET goal_status = 'needs_you', goal_note = $3 WHERE user_id = $1 AND session_id = $2 AND goal_status = 'active' RETURNING session_id`,
+        [uid, sessionId, `used all ${MAX_AUTO} automatic turns`]);
+      if (hit.length) {
+        const [sess] = await this.db.query('SELECT cwd FROM sessions WHERE id = $1', [sessionId]);
+        await this.manager.note(uid, sessionId, 'needs_you', `Needs you: used all ${MAX_AUTO} automatic turns. Resume the manager on this session to give it ${MAX_AUTO} more.`);
+        await this.db.query(`INSERT INTO manager_chat (user_id, role, text, at, actions) VALUES ($1, 'manager', $2, $3, '[]')`,
+          [uid, `${basename(sess?.cwd || '') || 'A session'} used all ${MAX_AUTO} automatic turns, so I stopped. Its last message: ${clip(text, 600)}\nResume the manager on it (Working on, on the right) if you want ${MAX_AUTO} more.`, Date.now()]);
+      }
+      return false;
+    }
     // already being handled: a report waiting for the manager, or a next instruction already queued for that session
     const [busy] = await this.db.query(
       `SELECT (SELECT COUNT(*) FROM manager_chat WHERE user_id = $1 AND session_id = $2 AND role = 'session' AND status IN ('pending', 'working'))::int
@@ -243,11 +309,14 @@ export class ManagerChat {
       [uid, sessionId]);
     if (busy.n) return false;
     const claimed = await this.db.query(
-      `UPDATE manager_launches SET auto_turns = auto_turns + 1 WHERE id = $1 AND auto_turns < $2 RETURNING auto_turns`, [l.id, MAX_AUTO]);
+      `UPDATE manager_sessions SET goal_turns = goal_turns + 1 WHERE user_id = $1 AND session_id = $2 AND goal_status = 'active' AND goal_turns < $3 RETURNING goal_turns`,
+      [uid, sessionId, MAX_AUTO]);
     if (!claimed.length) return false;
+    const [launch] = await this.db.query(`SELECT id FROM manager_launches WHERE user_id = $1 AND session_id = $2 ORDER BY id DESC LIMIT 1`, [uid, sessionId]);
+    await this.manager.note(uid, sessionId, 'report', `Turn ${claimed[0].goal_turns}: it stopped and said: ${clip(text, 300)}`);
     await this.db.query(
       `INSERT INTO manager_chat (user_id, role, text, at, status, session_id, launch_id) VALUES ($1, 'session', $2, $3, 'pending', $4, $5)`,
-      [uid, clip(text, 2500), Date.now(), sessionId, l.id]);
+      [uid, clip(text, 2500), Date.now(), sessionId, launch ? launch.id : null]);
     return true;
   }
 
@@ -255,8 +324,14 @@ export class ManagerChat {
     const type = String(a?.type || '');
     try {
       if (ctx.auto) {
-        // from a session's own report: only the next instruction for that same session
-        if (type !== 'send') return { type: type || 'unknown', ok: false, text: 'from a session report I can only message that session; ask me in the chat for anything else' };
+        // from a session's own report: the next instruction for that same session, or closing its goal
+        if (type === 'finish') {
+          const done = String(a.status) === 'done';
+          const note = String(done ? (a.summary ?? a.text) : (a.question ?? a.summary ?? a.text) ?? '').trim();
+          const ok = await this.manager.finishGoal(uid, ctx.auto, done ? 'done' : 'needs_you', note);
+          return ok ? { type, ok: true, text: done ? `Goal reached: ${clip(note, 160) || 'done'}` : `Needs you: ${clip(note, 160)}` } : { type, ok: false, text: 'that session has no open goal' };
+        }
+        if (type !== 'send') return { type: type || 'unknown', ok: false, text: 'from a session report I can only message that session or close its goal; ask me in the chat for anything else' };
         if (String(a.session ?? '') !== ctx.auto) return { type, ok: false, text: 'from a session report I can only message that session' };
         return { type, ok: true, ...(await this.sendTo(uid, ctx.auto, a.text, { live: true })) };
       }
@@ -275,7 +350,11 @@ export class ManagerChat {
       }
       if (type === 'start_session') return { type, ok: true, ...(await this.startSession(uid, a.folder, a.prompt, ctx.goal)) };
       if (type === 'send') return { type, ok: true, ...(await this.sendTo(uid, a.session, a.text)) };
-      return { type: type || 'unknown', ok: false, text: 'I can only approve, deny, add or delete a rule, start a session or message one' };
+      if (type === 'set_goal') {
+        const r = await this.setGoalFor(uid, a.session, a.goal);
+        return { type, ok: true, text: r.cleared ? 'Cleared the goal' : `Goal set: ${clip(r.goal, 120)}` };
+      }
+      return { type: type || 'unknown', ok: false, text: 'I can only approve, deny, add or delete a rule, start a session, message one or set its goal' };
     } catch (e) {
       return { type: type || 'unknown', ok: false, text: e.status && e.status < 500 ? e.message : 'that did not work' };
     }

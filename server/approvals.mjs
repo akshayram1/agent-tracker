@@ -46,21 +46,28 @@ export class Approvals {
     // the manager's rules look at it first: clearly safe ones can be approved without you, risky ones are flagged
     const tri = await this.manager.triage(uid, { sessionId: id, tool: clip(tool, 60), detail: clip(detail, 1500), cwd: sess?.cwd || '' });
     if (tri.off) return { id: row.id, status: 'pending' };
-    const auto = tri.mode === 'auto' && (tri.verdict === 'allow' || tri.verdict === 'deny');
+    // a session the manager is driving for you (it has a goal): the manager answers what it can, even in Suggest mode, and
+    // only the extreme ones (see policy.mjs) are left for you
+    const goalMode = Boolean(tri.goal);
+    const soft = tri.risk === 'danger' && !tri.extreme;
+    const auto = (tri.mode === 'auto' || goalMode) && (tri.verdict === 'allow' || tri.verdict === 'deny');
+    const brief = `${clip(tool, 60)}: ${clip(detail, 160)}`;
     if (auto) {
       const status = tri.verdict === 'allow' ? 'allowed' : 'denied';
       await this.db.query(
         `UPDATE approvals SET status = $2, decided_at = $3, auto = true, risk = $4, reason = $5 WHERE id = $1`,
         [row.id, status, now, tri.risk, clip(tri.reason, 300)]);
       await this.manager.record(uid, { ...base, tri, decision: tri.verdict, decidedBy: 'auto' });
+      if (goalMode) await this.manager.note(uid, id, tri.verdict === 'allow' ? 'approved' : 'denied', `${tri.verdict === 'allow' ? 'Approved' : 'Denied'} ${brief} (${tri.reason})`);
       return { id: row.id, status, auto: true, reason: tri.reason };
     }
     const suggestion = tri.verdict === 'allow' ? 'allow' : tri.verdict === 'deny' ? 'deny' : null;
     await this.db.query('UPDATE approvals SET risk = $2, suggestion = $3, reason = $4 WHERE id = $1', [row.id, tri.risk, suggestion, clip(tri.reason, 300)]);
     await this.manager.record(uid, { ...base, tri, decision: null, decidedBy: null });
-    // the rules could not settle it. If you chose a Claude judge, the hook is told to ask it (on your Mac). Dangerous
-    // requests and ones your own rules cover never go to a judge.
-    const toJudge = tri.engine === 'claude' && tri.verdict === 'ask' && tri.risk !== 'danger' && !String(tri.rule || '').startsWith('custom:');
+    // the rules could not settle it. If you chose a Claude judge (or the session has a goal), the hook is told to ask it
+    // (on your Mac). Extreme requests and ones your own rules cover never go to a judge.
+    const toJudge = (tri.engine === 'claude' || goalMode) && tri.verdict === 'ask' && (tri.risk !== 'danger' || (goalMode && soft)) && !String(tri.rule || '').startsWith('custom:');
+    if (goalMode && !toJudge) await this.manager.note(uid, id, 'needs_you', `Waiting for you: ${brief} (${tri.reason})`);
     return toJudge ? { id: row.id, status: 'pending', judge: await this.manager.judgeBrief(uid, tri, sess?.cwd) } : { id: row.id, status: 'pending' };
   }
 
@@ -122,11 +129,24 @@ export class Approvals {
     const [sess] = await this.db.query('SELECT cwd FROM sessions WHERE id = $1', [a.session_id]);
     const tri = await this.manager.triage(uid, { sessionId: a.session_id, tool: a.tool, detail: a.detail, cwd: sess?.cwd || '' });
     if (tri.off) return { applied: false, why: tri.unmanaged ? 'the manager does not work on this conversation' : 'the manager is off' };
-    if (tri.risk === 'danger') return { applied: false, why: 'dangerous requests always go to you' };
-    if (tri.verdict !== 'ask') return { applied: false, why: 'your rules decide this one' };
+    const soft = tri.risk === 'danger' && !tri.extreme;
+    if (tri.risk === 'danger' && !(tri.goal && soft)) return { applied: false, why: 'dangerous requests always go to you' };
+    if (tri.verdict !== 'ask' || String(tri.rule || '').startsWith('custom:')) return { applied: false, why: 'your rules decide this one' };
     const text = clip(String(reason ?? '').replace(/\s+/g, ' ').trim(), 200) || 'no reason given';
     const now = Date.now();
+    const brief = `${a.tool}: ${clip(a.detail, 160)}`;
     await this.db.query('UPDATE approvals SET judged = true WHERE id = $1', [id]);
+    // a session with a goal: the manager's verdict is the answer (allow or deny), unless it is unsure
+    if (tri.goal && (decision === 'allow' || decision === 'deny')) {
+      const status = decision === 'allow' ? 'allowed' : 'denied';
+      const r = await this.db.query(
+        `UPDATE approvals SET status = $2, decided_at = $3, auto = true, reason = $4, risk = $5, suggestion = $6 WHERE id = $1 AND status = 'pending' RETURNING id`,
+        [id, status, now, `Manager: ${text}`, decision === 'allow' ? 'low' : (tri.risk || 'normal'), decision]);
+      if (!r.length) return { applied: false, why: 'answered meanwhile' };
+      await this.manager.annotate(id, { suggestion: decision, reason: `Claude: ${text}`, decision, decidedBy: 'claude' });
+      await this.manager.note(uid, a.session_id, decision === 'allow' ? 'approved' : 'denied', `${decision === 'allow' ? 'Approved' : 'Denied'} ${brief} (${text})`);
+      return { applied: decision === 'allow' ? 'approved' : 'denied' };
+    }
     if (decision === 'allow' && tri.mode === 'auto') {
       const r = await this.db.query(
         `UPDATE approvals SET status = 'allowed', decided_at = $2, auto = true, reason = $3, risk = 'low', suggestion = 'allow' WHERE id = $1 AND status = 'pending' RETURNING id`,
@@ -139,6 +159,7 @@ export class Approvals {
     const shown = decision === 'escalate' ? `Claude was unsure: ${text}` : `Claude: ${text}`;
     await this.db.query('UPDATE approvals SET suggestion = $2, reason = $3 WHERE id = $1', [id, suggestion, shown]);
     await this.manager.annotate(id, { suggestion, reason: shown });
+    if (tri.goal && decision === 'escalate') await this.manager.note(uid, a.session_id, 'needs_you', `Waiting for you: ${brief} (${text})`);
     return { applied: decision === 'escalate' ? 'escalated' : 'suggested' };
   }
 

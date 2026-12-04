@@ -235,8 +235,8 @@ export function createApp() {
         const agent = url.searchParams.get('agent') || '', native = url.searchParams.get('session') || '';
         const sid = `${who.id}:${agent}:${native}`;
         const r = await inbox.liveClaim(who.id, sid);
-        // a window the manager started waits while the manager is still deciding what to tell it next
-        return send(res, 200, r.id ? r : { ...r, managerBusy: await chat.reportPending(who.id, sid) });
+        // a window the manager is driving waits while the manager is still deciding what to tell it next
+        return send(res, 200, r.id ? r : { ...r, managerBusy: await chat.reportPending(who.id, sid), goalActive: await chat.goalActive(who.id, sid) });
       }
       // the agent's PermissionRequest hook (Bearer): file a request, poll for your answer, report how it ended
       if (path === '/api/approvals/request' && req.method === 'POST') {
@@ -332,7 +332,13 @@ export function createApp() {
         if (req.method === 'GET' && path === '/api/manager/sessions') {
           const managed = await manager.managedIds(me.id);
           const list = await tracker.sessions(me.id, Date.now(), 14 * 24 * 3600 * 1000);
-          return send(res, 200, list.map((x) => ({ id: x.id, agent: x.agent, project: x.project, state: x.state, task: x.task, lastAt: x.lastAt, managed: managed.has(x.id) })));
+          const out = [];
+          for (const x of list) {
+            const g = managed.has(x.id) ? await manager.goalOf(me.id, x.id) : null;
+            out.push({ id: x.id, agent: x.agent, project: x.project, state: x.state, task: x.task, lastAt: x.lastAt, managed: managed.has(x.id),
+              ...(g ? { goal: g.goal, goalStatus: g.status, goalAuto: g.auto, goalTurns: g.turns, goalNote: g.note, maxTurns: chat.maxTurns } : {}) });
+          }
+          return send(res, 200, out);
         }
         if (req.method === 'POST' && path === '/api/manager/sessions') {
           const { session, on } = await readJson(req); await manager.setManaged(me.id, String(session || ''), Boolean(on)); return send(res, 200, { ok: true });
@@ -343,6 +349,23 @@ export function createApp() {
           const b = await readJson(req);
           await chat.setAuto(me.id, Number(b.id), Boolean(b.on));
           return send(res, 200, { ok: true });
+        }
+        // a goal for a session the manager works on: it then drives that session end to end
+        if (req.method === 'POST' && path === '/api/manager/goal') {
+          const b = await readJson(req);
+          const session = String(b.session || '');
+          if (String(b.goal ?? '').trim()) await manager.setManaged(me.id, session, true);       // naming a goal hands the session over
+          return send(res, 200, await chat.setGoalFor(me.id, session, b.goal, b.auto !== false));
+        }
+        if (req.method === 'POST' && path === '/api/manager/goal/auto') {
+          const b = await readJson(req);
+          if (!(await chat.setAutoFor(me.id, String(b.session || ''), Boolean(b.on)))) return send(res, 404, { error: 'that session has no goal' });
+          return send(res, 200, { ok: true });
+        }
+        if (req.method === 'GET' && path === '/api/manager/journal') {
+          const session = url.searchParams.get('session') || '';
+          if (!(await manager.isManaged(me.id, session))) return send(res, 404, { error: 'not a conversation the manager works on' });
+          return send(res, 200, { goal: await manager.goalOf(me.id, session), entries: await manager.journal(me.id, session, Number(url.searchParams.get('limit')) || 60) });
         }
         if (req.method === 'POST' && path === '/api/manager/chat/clear') { await chat.clear(me.id); return send(res, 200, { ok: true }); }
         if (req.method === 'GET' && path === '/api/manager/log') return send(res, 200, await manager.log(me.id, Number(url.searchParams.get('limit')) || 50));

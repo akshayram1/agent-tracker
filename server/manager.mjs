@@ -3,6 +3,9 @@
 import { basename } from 'node:path';
 import { classify, CLASSES, DEFAULT_CLASSES } from './policy.mjs';
 
+export const MAX_GOAL = 1500;
+const MAX_JOURNAL = 200;                       // entries kept per session
+
 const MODES = new Set(['off', 'suggest', 'auto']);
 const ENGINES = new Set(['rules', 'claude']);
 const MAX_INSTRUCTIONS = 2000;
@@ -89,6 +92,56 @@ export class Manager {
     }
   }
 
+  // ── goals: the manager runs a whole session toward what you asked for ──────────────────────────────────────────────
+
+  async goalOf(uid, sessionId) {
+    if (!sessionId) return null;
+    const [r] = await this.db.query(
+      'SELECT goal, goal_status, goal_auto, goal_turns, goal_note, goal_at FROM manager_sessions WHERE user_id = $1 AND session_id = $2', [uid, sessionId]);
+    if (!r || !r.goal) return null;
+    return { goal: r.goal, status: r.goal_status || 'active', auto: Boolean(r.goal_auto), turns: Number(r.goal_turns) || 0, note: r.goal_note || '', at: r.goal_at };
+  }
+
+  /** Give a session a goal (or clear it with an empty one). The session must already be handed to the manager. */
+  async setGoal(uid, sessionId, goal, { auto = true } = {}) {
+    if (!(await this.isManaged(uid, sessionId))) throw err(403, 'switch this conversation on for the manager first');
+    const text = clip(String(goal ?? '').replace(/\u0000/g, '').trim(), MAX_GOAL);
+    if (!text) {
+      await this.db.query(`UPDATE manager_sessions SET goal = NULL, goal_status = NULL, goal_turns = 0, goal_note = NULL, goal_at = NULL WHERE user_id = $1 AND session_id = $2`, [uid, sessionId]);
+      await this.note(uid, sessionId, 'goal', 'Goal cleared: the manager no longer drives this session.');
+      return { cleared: true };
+    }
+    await this.db.query(
+      `UPDATE manager_sessions SET goal = $3, goal_status = 'active', goal_auto = $4, goal_turns = 0, goal_note = NULL, goal_at = $5 WHERE user_id = $1 AND session_id = $2`,
+      [uid, sessionId, text, Boolean(auto), Date.now()]);
+    await this.note(uid, sessionId, 'goal', `Goal set: ${clip(text, 300)}`);
+    return { goal: text };
+  }
+
+  /** The manager says the goal is done, or that it needs you. */
+  async finishGoal(uid, sessionId, status, note) {
+    const st = status === 'done' ? 'done' : 'needs_you';
+    const r = await this.db.query(
+      `UPDATE manager_sessions SET goal_status = $3, goal_note = $4 WHERE user_id = $1 AND session_id = $2 AND goal IS NOT NULL AND goal_status = 'active' RETURNING session_id`,
+      [uid, sessionId, st, clip(note, 600)]);
+    if (r.length) await this.note(uid, sessionId, st === 'done' ? 'done' : 'needs_you', st === 'done' ? `Goal reached: ${clip(note, 400) || 'done'}` : `Needs you: ${clip(note, 400)}`);
+    return r.length > 0;
+  }
+
+  async note(uid, sessionId, kind, text) {
+    if (!sessionId || !text) return;
+    await this.db.query('INSERT INTO manager_journal (user_id, session_id, at, kind, text) VALUES ($1, $2, $3, $4, $5)', [uid, sessionId, Date.now(), kind, clip(text, 700)]);
+    await this.db.query(
+      `DELETE FROM manager_journal WHERE user_id = $1 AND session_id = $2 AND id < (SELECT COALESCE(MIN(id), 0) FROM (SELECT id FROM manager_journal WHERE user_id = $1 AND session_id = $2 ORDER BY id DESC LIMIT ${MAX_JOURNAL}) k)`,
+      [uid, sessionId]);
+  }
+
+  async journal(uid, sessionId, limit = 40) {
+    return (await this.db.query(
+      'SELECT id, at, kind, text FROM manager_journal WHERE user_id = $1 AND session_id = $2 ORDER BY id DESC LIMIT $3', [uid, sessionId, Math.min(Math.max(limit, 1), 100)]))
+      .reverse().map((r) => ({ id: Number(r.id), at: r.at, kind: r.kind, text: r.text }));
+  }
+
   /** The rules' view of a request whatever the mode (used when you tell the manager in chat to approve something). */
   async assess(uid, req) {
     const { classes } = await this.settings(uid);
@@ -101,7 +154,9 @@ export class Manager {
     if (mode === 'off') return { mode, off: true };
     if (!(await this.isManaged(uid, req.sessionId))) return { mode, off: true, unmanaged: true };
     const verdict = classify(req, classes, await this.rules(uid));
-    return { mode, engine, instructions, off: false, ...verdict };
+    const g = await this.goalOf(uid, req.sessionId);
+    const goal = g && g.status === 'active' && g.auto && mode !== 'off' ? g.goal : null;
+    return { mode, engine, instructions, off: false, goal, ...verdict };
   }
 
   /** What a Claude judge on your Mac is shown besides the request: your standing instructions and your recent answers. */
@@ -109,7 +164,7 @@ export class Manager {
     const recent = (await this.db.query(
       `SELECT tool, detail, decision FROM manager_log WHERE user_id = $1 AND decided_by = 'you' AND decision IS NOT NULL ORDER BY id DESC LIMIT 8`, [uid]))
       .map((r) => ({ tool: r.tool, detail: clip(r.detail, 160), decision: r.decision }));
-    return { instructions: tri.instructions || '', recent, project: basename(cwd || '') || 'session', cwd: cwd || '' };
+    return { instructions: tri.instructions || '', recent, project: basename(cwd || '') || 'session', cwd: cwd || '', ...(tri.goal ? { goal: tri.goal, goalMode: true, soft: tri.risk === 'danger' } : {}) };
   }
 
   /** The judge's view, recorded next to the request it looked at. */
@@ -132,9 +187,14 @@ export class Manager {
 
   /** A person (or the expiry) settled a request that was waiting. */
   async settle(approvalId, decision, decidedBy) {
-    await this.db.query(
-      `UPDATE manager_log SET decision = $2, decided_by = $3 WHERE approval_id = $1 AND decided_by IS NULL`,
+    const done = await this.db.query(
+      `UPDATE manager_log SET decision = $2, decided_by = $3 WHERE approval_id = $1 AND decided_by IS NULL RETURNING user_id, session_id, tool, detail`,
       [approvalId, decision, decidedBy]);
+    // you settled a request on a session the manager is driving: it belongs in that session's story
+    if (done.length && decidedBy === 'you') {
+      const g = await this.goalOf(done[0].user_id, done[0].session_id);
+      if (g) await this.note(done[0].user_id, done[0].session_id, decision === 'allow' ? 'approved' : 'denied', `You ${decision === 'allow' ? 'approved' : 'denied'} ${done[0].tool}: ${clip(done[0].detail, 160)}`);
+    }
   }
 
   async log(uid, limit = 50) {
@@ -179,5 +239,6 @@ export class Manager {
     await q('DELETE FROM manager_sessions WHERE user_id = $1', [uid]);
     await q('DELETE FROM manager_chat WHERE user_id = $1', [uid]);
     await q('DELETE FROM manager_launches WHERE user_id = $1', [uid]);
+    await q('DELETE FROM manager_journal WHERE user_id = $1', [uid]);
   }
 }

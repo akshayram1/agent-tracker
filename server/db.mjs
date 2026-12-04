@@ -212,6 +212,23 @@ const SCHEMA = `
   ALTER TABLE manager_chat ADD COLUMN IF NOT EXISTS session_id TEXT;                                -- role 'session': which session reported
   ALTER TABLE manager_chat ADD COLUMN IF NOT EXISTS launch_id BIGINT;
   CREATE INDEX IF NOT EXISTS manager_launches_user ON manager_launches(user_id, status);                           -- a Mac with the manager on last asked for chat messages
+  -- a goal: the manager runs a whole session toward it (answers its requests, gives it the next instruction, asks you only when it must)
+  ALTER TABLE manager_sessions ADD COLUMN IF NOT EXISTS goal TEXT;
+  ALTER TABLE manager_sessions ADD COLUMN IF NOT EXISTS goal_status TEXT;                           -- active | done | needs_you
+  ALTER TABLE manager_sessions ADD COLUMN IF NOT EXISTS goal_auto BOOLEAN NOT NULL DEFAULT true;    -- you can pause the manager on one session
+  ALTER TABLE manager_sessions ADD COLUMN IF NOT EXISTS goal_turns INTEGER NOT NULL DEFAULT 0;
+  ALTER TABLE manager_sessions ADD COLUMN IF NOT EXISTS goal_note TEXT;                             -- the summary when done, the question when it needs you
+  ALTER TABLE manager_sessions ADD COLUMN IF NOT EXISTS goal_at BIGINT;
+  -- what the manager did for a session, in plain words: the answer to "what happened?"
+  CREATE TABLE IF NOT EXISTS manager_journal (
+    id          BIGSERIAL PRIMARY KEY,
+    user_id     TEXT NOT NULL,
+    session_id  TEXT NOT NULL,
+    at          BIGINT NOT NULL,
+    kind        TEXT NOT NULL,                    -- goal | approved | denied | needs_you | report | sent | done | note
+    text        TEXT NOT NULL
+  );
+  CREATE INDEX IF NOT EXISTS manager_journal_session ON manager_journal(user_id, session_id, id);
 `;
 
 // Supabase also serves every table in "public" over its REST API to the anon and authenticated roles. The hub never uses

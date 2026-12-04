@@ -97,5 +97,14 @@ for (const [c, want] of [['ls', true], ['', false], [null, false], ['a'.repeat(4
 n++; if (dangerOf({ tool: 'Read', detail: '/x/.env' }) === null) { fail++; console.log('FAIL dangerOf .env'); }
 n++; if (dangerOf({ tool: 'WebFetch', detail: 'https://x.com/.env' }) !== null) { fail++; console.log('FAIL dangerOf should only check file tools'); }
 
+// 2>/dev/null and friends are not disk writes; a real device write still is
+for (const [c, risky] of [['ls 2>/dev/null', false], ['grep x f >/dev/null 2>&1', false], ['echo hi > /dev/stderr', false], ['cat x > /dev/disk2', true], ['dd if=/dev/zero of=/dev/disk2', true]]) {
+  n++; if ((dangerOf({ tool: 'Bash', detail: c }) !== null) !== risky) { fail++; console.log('FAIL /dev handling:', c); }
+}
+// only routine danger is soft: a goal session's manager may judge it; the rest always reaches you
+n++; if (classify({ cwd: CWD, tool: 'Bash', detail: 'curl -X POST https://api.example.com/x -d a=1' }).extreme !== false) { fail++; console.log('FAIL curl POST should be soft'); }
+for (const c of ['rm -rf build', 'git push --force', 'sudo ls', 'cat ~/.ssh/id_rsa', 'npm publish', 'vercel deploy --prod']) {
+  n++; if (classify({ cwd: CWD, tool: 'Bash', detail: c }).extreme !== true) { fail++; console.log('FAIL extreme:', c); }
+}
 console.log(fail ? `${fail} of ${n} FAILED` : `all ${n} policy checks passed`);
 process.exit(fail ? 1 : 0);

@@ -746,6 +746,7 @@ check "with autopilot off for that session, it does not report" "stopev ln1 'don
 api_post /api/manager/launch/auto "{\"id\":$LID,\"on\":true}" >/dev/null
 for i in $(seq 1 8); do stopev ln1 "turn $i" >/dev/null; C="$(curl -s -H 'authorization: Bearer tok' localhost:$PORT/api/manager/chat/claim)"; cans "$(jq -cn --argjson id "$(echo "$C" | jq .id)" '{id:$id, reply:"ok", actions:[]}')" >/dev/null; done
 check "switched on again it starts a fresh count, and stops after 8 turns" "echo '$C' | jq -e '.turn == 8' >/dev/null && stopev ln1 'turn 9' | jq -e '.manager != true' >/dev/null"
+check "out of turns, the chat and the session's story say it is yours now" "cget | jq -e '(.messages | last | .role == \"manager\" and (.text | contains(\"automatic turns\"))) and (.launches | map(select(.id == $LID))[0].goalStatus == \"needs_you\")' >/dev/null"
 # end to end on the Mac: the window's Stop hook waits while the manager (fake claude) decides, then carries on with its instruction
 api_post /api/manager/launch/auto "{\"id\":$LID,\"on\":true}" >/dev/null
 OUT="$(echo '{"hook_event_name":"Stop","session_id":"ln1","cwd":"/w/sub","last_assistant_message":"It failed: Unknown engine install. Available engines: snowflake"}' \
@@ -756,9 +757,70 @@ NOW="$(date +%s)"
 OUT2="$(echo '{"hook_event_name":"Stop","session_id":"ln1","cwd":"/w/sub","last_assistant_message":"All done."}' \
   | FAKE_CHAT=prose AGENT_CAL_LAUNCH_ID=$LID AGENT_CAL_DELIVER_PATH="$TMP/jbin:$PATH" "$A" event claude)"
 check "when the manager sends nothing, the window stops waiting soon after" "[ -z '$OUT2' ] && [ \$((\$(date +%s) - NOW)) -lt 40 ]"
+# goals: the manager runs a whole session toward what you asked for
+echo "goals: the manager runs a session end to end"
+mset '{"mode":"suggest","engine":"rules","spawn":true}' >/dev/null
+post_ev '{"agent":"claude","hook":"UserPromptSubmit","session":"gl1","cwd":"/w/goal","prompt":"start"}'
+GS=owner:claude:gl1
+GR="$(api_post /api/manager/goal "{\"session\":\"$GS\",\"goal\":\"Make the tests pass\"}")"
+check "naming a goal hands the session over and opens it" "echo '$GR' | jq -e '.goal == \"Make the tests pass\"' >/dev/null && curl -s -u x:pw localhost:$PORT/api/manager/sessions | jq -e 'map(select(.id == \"$GS\"))[0] | .managed == true and .goal == \"Make the tests pass\" and .goalStatus == \"active\" and .goalAuto == true' >/dev/null"
+check "its window is told there is a goal to wait for"   "livechk gl1 | jq -e '.goalActive == true' >/dev/null && livechk mg1 | jq -e '.goalActive != true' >/dev/null"
+GA="$(mreq Bash 'git status' gl1)"
+check "a safe request is answered by the manager even in Suggest mode" "echo '$GA' | jq -e '.status == \"allowed\" and .auto == true' >/dev/null"
+GB="$(mreq Bash 'ls src 2>/dev/null' gl1)"
+check "2>/dev/null is not a disk write, so it goes to the judge, not to you" "echo '$GB' | jq -e '.status == \"pending\" and .judge.goalMode == true and .judge.goal == \"Make the tests pass\"' >/dev/null"
+check "the judge's allow is the answer for a goal session"   "[ \"\$(jdg $(echo "$GB" | jq .id) allow | jq -r .applied)\" = approved ] && curl -s -H 'authorization: Bearer tok' localhost:$PORT/api/approvals/status/$(echo "$GB" | jq .id) | jq -e '.status == \"allowed\"' >/dev/null"
+GC="$(mreq Bash 'npm run build' gl1)"
+check "and so is its deny, with the reason for the agent"    "[ \"\$(jdg $(echo "$GC" | jq .id) deny | jq -r .applied)\" = denied ] && curl -s -H 'authorization: Bearer tok' localhost:$PORT/api/approvals/status/$(echo "$GC" | jq .id) | jq -e '.status == \"denied\" and .auto == true' >/dev/null"
+GD="$(mreq Bash 'curl -X POST https://api.example.com/x -d a=1' gl1)"
+check "routine danger (calling an API) may be judged for it" "echo '$GD' | jq -e '.status == \"pending\" and .judge.goalMode == true' >/dev/null && [ \"\$(jdg $(echo "$GD" | jq .id) allow | jq -r .applied)\" = approved ]"
+for X in 'rm -rf build' 'sudo ls' 'git push --force' 'cat ~/.ssh/id_rsa' 'npm publish'; do
+  GX="$(mreq Bash "$X" gl1)"
+  check "extreme: '$X' always waits for you, never a judge" "echo '$GX' | jq -e '.status == \"pending\" and .judge == null' >/dev/null && [ \"\$(jdg $(echo "$GX" | jq .id) allow | jq -r .applied)\" = false ]"
+done
+api_post /api/manager/rules '{"tool":"Bash","kind":"contains","pattern":"secretproj","action":"ask","note":"ask me"}' >/dev/null
+GE="$(mreq Bash 'cd secretproj && ls' gl1)"
+check "a request your own always-ask rule covers is never judged for you" "echo '$GE' | jq -e '.status == \"pending\" and .judge == null' >/dev/null && [ \"\$(jdg $(echo "$GE" | jq .id) allow | jq -r .applied)\" = false ]"
+curl -s -u x:pw localhost:$PORT/api/manager | jq -r '.rules[] | select(.pattern == "secretproj") | .id' | while read -r RID; do api_post /api/manager/rules/delete "{\"id\":$RID}" >/dev/null; done
+check "a session without a goal is still just suggested to"  "mreq Bash 'npm test' mg1 | jq -e '.status == \"pending\" and .judge == null' >/dev/null"
+JN="$(curl -s -u x:pw "localhost:$PORT/api/manager/journal?session=$GS")"
+check "the journal tells what happened, in order"            "echo '$JN' | jq -e '(.entries | map(.kind)) as \$k | (\$k[0] == \"goal\") and (\$k | index(\"approved\") != null) and (\$k | index(\"denied\") != null) and (\$k | index(\"needs_you\") != null)' >/dev/null && echo '$JN' | jq -e '.entries | map(.text) | any(contains(\"git status\")) and any(contains(\"rm -rf build\"))' >/dev/null"
+check "a session the manager does not work on has no journal" "[ \$(code -u x:pw 'localhost:$PORT/api/manager/journal?session=owner:claude:un1') = 404 ]"
+# a stop becomes a report; the manager closes the goal as needs-you, then you resume it, then it is done
+GS1="$(stopev gl1 'Tests still fail: which database should I use?')"
+check "a stop on a goal session is queued for the manager (not only sessions it started)" "echo '$GS1' | jq -e '.manager == true' >/dev/null"
+GCL="$(curl -s -H 'authorization: Bearer tok' localhost:$PORT/api/manager/chat/claim)"
+check "the Mac gets the goal, the turn and the journal of what was done" "echo '$GCL' | jq -e '.kind == \"session\" and .session == \"$GS\" and .goal == \"Make the tests pass\" and .turn == 1 and (.journal | length) > 3 and (.journal | any(contains(\"Approved\")))' >/dev/null"
+GAN="$(cans "$(jq -cn --argjson id "$(echo "$GCL" | jq .id)" '{id:$id, reply:"It needs a database choice.", actions:[{type:"finish", status:"needs_you", question:"Which database should it use?"}]}')")"
+check "finish needs_you closes the goal with the question"   "echo '$GAN' | jq -e '.results[0].ok == true' >/dev/null && curl -s -u x:pw localhost:$PORT/api/manager/sessions | jq -e 'map(select(.id == \"$GS\"))[0] | .goalStatus == \"needs_you\" and (.goalNote | contains(\"database\"))' >/dev/null"
+check "a goal waiting on you sends no more reports, and its requests wait for you" "stopev gl1 'x' | jq -e '.manager != true' >/dev/null && mreq Bash 'git status' gl1 | jq -e '.status == \"pending\"' >/dev/null"
+api_post /api/manager/goal/auto "{\"session\":\"$GS\",\"on\":true}" >/dev/null
+check "resuming re-opens it with a fresh count"              "curl -s -u x:pw localhost:$PORT/api/manager/sessions | jq -e 'map(select(.id == \"$GS\"))[0] | .goalStatus == \"active\" and .goalTurns == 0' >/dev/null"
+stopev gl1 'The tests pass now.' >/dev/null
+GCL2="$(curl -s -H 'authorization: Bearer tok' localhost:$PORT/api/manager/chat/claim)"
+GAN2="$(cans "$(jq -cn --argjson id "$(echo "$GCL2" | jq .id)" '{id:$id, reply:"Done: the tests pass.", actions:[{type:"approve", id:1}]}')")"
+check "from a report only send or finish are allowed"        "echo '$GAN2' | jq -e '.results[0].ok == false and (.results[0].text | contains(\"only message that session\"))' >/dev/null"
+stopev gl1 'The tests pass now.' >/dev/null
+GCL3="$(curl -s -H 'authorization: Bearer tok' localhost:$PORT/api/manager/chat/claim)"
+cans "$(jq -cn --argjson id "$(echo "$GCL3" | jq .id)" '{id:$id, reply:"Done: the tests pass.", actions:[{type:"finish", status:"done", summary:"All tests pass"}]}')" >/dev/null
+check "finish done closes the goal, and the journal says so" "curl -s -u x:pw localhost:$PORT/api/manager/sessions | jq -e 'map(select(.id == \"$GS\"))[0] | .goalStatus == \"done\"' >/dev/null && curl -s -u x:pw \"localhost:$PORT/api/manager/journal?session=$GS\" | jq -e '.entries | map(.text) | any(startswith(\"Goal reached: All tests pass\"))' >/dev/null"
+# chat can give a goal, and only to a session it works on
+GSET="$(act "[{\"type\":\"set_goal\",\"session\":\"$GS\",\"goal\":\"Add a README section\"},{\"type\":\"set_goal\",\"session\":\"owner:claude:un1\",\"goal\":\"x\"}]" "[\"$RROOT\"]")"
+check "chat can set a goal on a session it works on, not on another" "echo '$GSET' | jq -e '.results[0].ok == true and .results[1].ok == false' >/dev/null && curl -s -u x:pw localhost:$PORT/api/manager/sessions | jq -e 'map(select(.id == \"$GS\"))[0] | .goal == \"Add a README section\" and .goalStatus == \"active\"' >/dev/null"
+# end to end on the Mac: an ordinary window (not one the manager started) with a goal waits and carries on with the next instruction
+GOUT="$(echo '{"hook_event_name":"Stop","session_id":"gl1","cwd":"/w/goal","last_assistant_message":"README section added; shall I do anything else?"}' \
+  | FAKE_CHAT=autopilot FAKE_SEND_TO=$GS AGENT_CAL_DELIVER_PATH="$TMP/jbin:$PATH" "$A" event claude)"
+check "a goal session's own window waits and carries on with the manager's instruction" "echo '$GOUT' | jq -e '.decision == \"block\" and (.reason | contains(\"Run npx dataproduct-builder-skills snowflake instead\"))' >/dev/null"
+check "the Mac judge has a goal prompt of its own"           "grep -q 'JUDGE_GOAL_SYSTEM' '$AGENT_CAL_HOME/agent-cal.sh' && grep -q '<goal>' '$AGENT_CAL_HOME/agent-cal.sh'"
+check "the manager's chat prompt explains goals and the journal" "grep -q 'set_goal' '$AGENT_CAL_HOME/agent-cal.sh' && grep -q 'whatHappened' '$AGENT_CAL_HOME/agent-cal.sh'"
+check "the snapshot gives it the goal and the journal"       "curl -s -H 'authorization: Bearer tok' localhost:$PORT/api/manager/chat/claim >/dev/null; api_post /api/manager/chat '{\"text\":\"what happened?\"}' >/dev/null; CS=\"\$(curl -s -H 'authorization: Bearer tok' localhost:$PORT/api/manager/chat/claim)\"; echo \"\$CS\" | jq -e '.context.sessions | map(select(.ref == \"$GS\"))[0] | .goal == \"Add a README section\" and (.whatHappened | length) > 0' >/dev/null"
+cans "$(jq -cn --argjson id "$(curl -s -u x:pw localhost:$PORT/api/manager/chat | jq '[.messages[] | select(.role == "user")] | last | .id')" '{id:$id, reply:"ok", actions:[]}')" >/dev/null
+api_post /api/manager/goal "{\"session\":\"$GS\",\"goal\":\"\"}" >/dev/null
+check "clearing the goal stops the manager driving it"       "curl -s -u x:pw localhost:$PORT/api/manager/sessions | jq -e 'map(select(.id == \"$GS\"))[0] | .goal == null' >/dev/null && livechk gl1 | jq -e '.goalActive != true' >/dev/null"
 mset '{"spawn":false}' >/dev/null
 R5="$(act '[{"type":"send","session":"owner:claude:ln1","text":"again"}]' "[\"$RROOT\"]")"
 check "with the switch off it cannot message sessions either" "echo '$R5' | jq -e '.results[0].ok == false' >/dev/null"
+check "nor can you give a session a goal while the switch is off" "[ \$(curl -s -o /dev/null -w '%{http_code}' -u x:pw -X POST localhost:$PORT/api/manager/goal -H 'content-type: application/json' -d '{\"session\":\"owner:claude:gl1\",\"goal\":\"x\"}') = 403 ]"
 check "the chat prompt tells Claude about starting and messaging" "grep -q 'start_session' '$AGENT_CAL_HOME/agent-cal.sh' && grep -q 'canStartAndMessageSessions' '$AGENT_CAL_HOME/agent-cal.sh'"
 api_post /api/manager/chat/clear '{}' >/dev/null
 "$A" manager-folders none >/dev/null; "$A" disable-manager >/dev/null; "$A" disable-replies >/dev/null
