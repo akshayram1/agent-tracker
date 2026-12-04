@@ -28,9 +28,6 @@
     --text: "Libre Caslon Text", Georgia, "Times New Roman", serif;
     --mono: "Departure Mono", "SF Mono", ui-monospace, Menlo, monospace;
     --r-s: 4px; --r-m: 7px; --r-l: 10px;
-    --fc-border-color: var(--line); --fc-page-bg-color: var(--panel);
-    --fc-neutral-bg-color: var(--soft); --fc-today-bg-color: color-mix(in srgb, var(--ink) 5%, transparent);
-    --fc-now-indicator-color: var(--signal);
     --lab: 240px;
     --grain: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='160' height='160'%3E%3Cfilter id='n'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='.8' numOctaves='2' stitchTiles='stitch'/%3E%3CfeColorMatrix values='.5 0 0 0 .25 .5 0 0 0 .25 .5 0 0 0 .25 0 0 0 0 1'/%3E%3C/filter%3E%3Crect width='160' height='160' filter='url(%23n)'/%3E%3C/svg%3E");
   }
@@ -128,17 +125,12 @@
   table.models td { padding: 8px 6px; border-bottom: 1px solid var(--line); text-align: right; }
 
   main { flex: 1; min-height: 0; display: grid; grid-template-columns: minmax(0, 1fr); gap: 14px; padding: 0 22px 22px; }
-  main[data-view="calendar"] { grid-template-columns: 290px minmax(0, 1fr); }
+  main[data-view="calendar"] { grid-template-columns: minmax(0, 1fr) 360px; align-items: start; }
   .card { background: var(--panel); border: 1px solid var(--line); border-radius: var(--r-l); min-width: 0; }
   #tlCard { align-self: start; }
   [hidden] { display: none !important; }
 
-  /* sessions list (calendar view) */
-  aside { align-self: start; overflow: hidden; }
-  aside h2 { text-transform: uppercase; color: var(--muted); margin: 0; padding: 14px 16px 10px; }
-  .sess { padding: 10px 16px; border-top: 1px solid var(--line); }
-  .sess.waiting { background: color-mix(in srgb, var(--signal) 8%, var(--panel)); }
-  .sess .top { display: flex; align-items: center; gap: 8px; }
+  /* shared bits */
   .ag { width: 8px; height: 8px; flex: none; }
   .agi { width: 24px; height: 24px; border-radius: var(--r-s); flex: none; display: grid; place-items: center; color: var(--on-fill); font: 400 11px/1 var(--mono); }
   .nm { font-weight: 700; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
@@ -149,41 +141,65 @@
   .badge.stale { color: var(--warn); }
   .empty { padding: 28px 18px; color: var(--muted); font-size: 14px; text-align: center; font-style: italic; }
 
-  /* timeline */
-  .tl-bar { display: flex; align-items: center; gap: 10px; padding: 12px 14px; border-bottom: 1px solid var(--line); flex-wrap: wrap; }
+  /* timeline: one calm lane per project. Click a lane to open its turns. */
+  .tl-bar { display: flex; align-items: center; gap: 10px; padding: 14px 16px; flex-wrap: wrap; }
+  .tl-bar input[type=date], .tl-filters select { font: 11px/1 var(--mono); text-transform: uppercase; padding: 8px 9px 7px; border: 1px solid var(--line-2);
+    background: var(--soft); color: var(--ink); border-radius: var(--r-s); }
+  .tl-filters { display: flex; align-items: center; gap: 8px; padding: 0 16px 14px; flex-wrap: wrap; border-bottom: 1px solid var(--line); }
+  .tl-filters .grow { flex: 1; }
+  .fchip { display: inline-flex; align-items: center; gap: 7px; padding: 7px 10px 6px; border: 1px solid var(--line-2); border-radius: var(--r-s); background: none;
+    cursor: pointer; font: 11px/1 var(--mono); text-transform: uppercase; color: var(--muted); }
+  .fchip i { width: 8px; height: 8px; background: var(--c, var(--line-2)); }
+  .fchip:hover { color: var(--ink); }
+  .fchip[aria-pressed="true"] { background: var(--ink); color: var(--bg); border-color: var(--ink); }
   .when { color: var(--muted); }
   .tl { position: relative; overflow: hidden; }
-  .axis, .row { display: grid; grid-template-columns: var(--lab) minmax(0, 1fr); }
-  .axis { height: 30px; border-bottom: 1px solid var(--line-2); background: var(--soft); }
+  .axis { display: grid; grid-template-columns: var(--lab) minmax(0, 1fr); height: 30px; border-bottom: 1px solid var(--line-2); background: var(--soft); }
   .axis .track { position: relative; }
   .tick-l { position: absolute; top: 10px; transform: translateX(-50%); color: var(--muted); white-space: nowrap; }
-  .row { min-height: 64px; border-bottom: 1px solid var(--line); }
-  .row:hover { background: color-mix(in srgb, var(--soft) 60%, transparent); }
-  .row.waiting .lab { background: color-mix(in srgb, var(--signal) 8%, var(--panel)); }
-  .lab { padding: 10px 14px; display: flex; gap: 10px; align-items: center; min-width: 0; border-right: 1px solid var(--line); }
-  .lab .txt { min-width: 0; display: flex; flex-direction: column; gap: 1px; }
+  .grp { border-bottom: 1px solid var(--line); }
+  .lane { display: grid; grid-template-columns: var(--lab) minmax(0, 1fr); min-height: 76px; }
+  .lane:hover { background: color-mix(in srgb, var(--soft) 55%, transparent); }
+  .lane.waiting .lab { background: color-mix(in srgb, var(--signal) 8%, var(--panel)); }
+  .lab { display: flex; gap: 10px; align-items: center; min-width: 0; padding: 14px 16px; border: 0; border-right: 1px solid var(--line); background: none; text-align: left; cursor: pointer; width: 100%; }
+  .lab .chev { width: 12px; flex: none; font: 11px/1 var(--mono); color: var(--muted); }
+  .lab .txt { min-width: 0; display: flex; flex-direction: column; gap: 3px; }
+  .lab .nm { font-size: 15px; }
   .track { position: relative; }
   .lines { position: absolute; top: 0; bottom: 0; left: var(--lab); right: 0; pointer-events: none; }
-  .vline { position: absolute; top: 30px; bottom: 0; width: 1px; background: var(--line); }
+  .vline { position: absolute; top: 30px; bottom: 0; width: 1px; background: var(--line); opacity: .55; }
   .nowline { position: absolute; top: 0; bottom: 0; width: 1px; background: var(--signal); z-index: 4; }
   .nowline span { position: absolute; top: 10px; left: 5px; color: var(--signal); }
-  .blk { position: absolute; top: 18px; height: 28px; min-width: 6px; border: 0; border-radius: var(--r-s); cursor: pointer; color: var(--on-fill);
-    font-size: 13px; text-align: left; padding: 0 8px; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; z-index: 2; }
-  .blk:hover { filter: brightness(1.12); }
+  .blk { position: absolute; top: 26px; height: 24px; min-width: 6px; border: 0; border-radius: var(--r-s); cursor: pointer; color: var(--on-fill);
+    font-size: 12px; text-align: left; padding: 0 7px; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; z-index: 2; }
+  .blk b { font: 11px/24px var(--mono); font-weight: 400; }
+  .blk:hover { filter: brightness(1.14); }
   .blk.claude { background: var(--claude); } .blk.cursor { background: var(--cursor); } .blk.codex { background: var(--codex); }
   .blk.grok { background: var(--grok); } .blk.other { background: var(--other); }
   .blk.stale { opacity: .45; }
   .blk.live { outline: 2px solid var(--ok); outline-offset: 2px; animation: live 2s ease-in-out infinite; }
   @keyframes live { 50% { outline-color: transparent; } }
-  .mk { position: absolute; top: 4px; width: 16px; height: 16px; margin-left: -8px; border-radius: 0; border: 2px solid var(--panel);
+  .mk { position: absolute; top: 8px; width: 16px; height: 16px; margin-left: -8px; border-radius: 0; border: 2px solid var(--panel);
     background: var(--alert-fill); color: var(--on-fill); font: 400 11px/1 var(--mono); cursor: pointer; z-index: 3; display: grid; place-items: center; padding: 0; }
   .mk.done { background: var(--line-2); color: var(--ink); }
   .mk.pending { animation: ring 1.6s ease-out infinite; }
   @keyframes ring { 0% { box-shadow: 0 0 0 0 color-mix(in srgb, var(--signal) 55%, transparent); } 100% { box-shadow: 0 0 0 9px transparent; } }
   @media (prefers-reduced-motion: reduce) { .blk.live, .mk.pending, .banner .pulse { animation: none; } }
   .st { font-weight: 700; } .st.waiting { color: var(--alert); } .st.running { color: var(--ok); }
-  .legend { display: flex; gap: 16px; flex-wrap: wrap; padding: 12px 14px; border-top: 1px solid var(--line); color: var(--muted); }
-  .legend i { display: inline-block; width: 8px; height: 8px; margin-right: 6px; vertical-align: 0; border-radius: 0 !important; }
+  .legend { display: flex; gap: 16px; flex-wrap: wrap; padding: 12px 16px; border-top: 1px solid var(--line); color: var(--muted); }
+  /* the turns of an opened lane or day group */
+  .exp { position: relative; z-index: 5; background: var(--panel); padding: 2px 16px 14px calc(var(--lab) + 16px); display: grid; gap: 1px; }
+  .exp-row { display: grid; grid-template-columns: 64px minmax(0, 1fr) auto 56px; gap: 12px; align-items: baseline; padding: 8px 8px; border: 0; background: none; text-align: left;
+    cursor: pointer; border-radius: var(--r-s); width: 100%; font-size: 14px; }
+  .exp-row:hover { background: var(--soft); }
+  .exp-row .t, .exp-row .d, .exp-row .c { font: 11px/1 var(--mono); color: var(--muted); }
+  .exp-row .c { text-align: right; }
+  .exp-row .tx { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .exp-row.appr .tx { color: var(--alert); }
+  .exp-none { padding: 8px; color: var(--muted); font-style: italic; }
+  #tip { position: fixed; z-index: 60; max-width: 300px; padding: 9px 11px; background: var(--ink); color: var(--bg); border-radius: var(--r-s); font: 11px/1.5 var(--mono);
+    pointer-events: none; white-space: normal; }
+  #tip b { display: block; font: 400 14px/1.35 var(--text); margin-bottom: 4px; letter-spacing: 0; }
 
   /* onboarding */
   .onboard { padding: 34px 28px; display: grid; grid-template-columns: 1.1fr 1fr; gap: 28px; align-items: center; }
@@ -197,25 +213,58 @@
   .preview { border: 1px dashed var(--line-2); border-radius: var(--r-l); padding: 16px; display: grid; gap: 10px; }
   .preview .pbar { height: 22px; border-radius: var(--r-s); }
 
-  /* calendar */
-  .cal { padding: 14px; }
-  .fc { font-size: 13px; }
-  .fc .fc-toolbar-title { font: 400 22px/1 var(--display); }
-  .fc .fc-button { background: var(--soft); color: var(--ink); border: 1px solid var(--line-2); box-shadow: none; text-transform: none; border-radius: var(--r-s);
-    font: 400 11px/1 var(--mono); text-transform: uppercase; padding: 8px 10px; }
-  .fc .fc-button:hover { background: var(--line); color: var(--ink); }
-  .fc .fc-button:focus { box-shadow: none; }
-  .fc .fc-button-primary:not(:disabled).fc-button-active, .fc .fc-button-primary:not(:disabled):active { background: var(--ink); color: var(--bg); border-color: var(--ink); }
-  .fc-theme-standard td, .fc-theme-standard th, .fc-theme-standard .fc-scrollgrid { border-color: var(--line); }
-  .fc .fc-timegrid-slot-label, .fc .fc-col-header-cell-cushion, .fc .fc-list-day-text, .fc .fc-list-day-side-text, .fc .fc-daygrid-day-number {
-    color: var(--muted); font: 400 11px var(--mono); text-decoration: none; text-transform: uppercase; }
-  .fc-event { border: 0; border-radius: var(--r-s); cursor: pointer; }
-  .fc-event, .fc-event .fc-event-main, .fc-event .fc-event-title, .fc-event .fc-event-time { color: var(--on-fill); }
-  .fc-list-event .fc-event-title, .fc-list-event .fc-event-time { color: var(--ink); }
-  .ev-claude { background: var(--claude); } .ev-cursor { background: var(--cursor); }
-  .ev-codex { background: var(--codex); } .ev-grok { background: var(--grok); } .ev-other { background: var(--other); }
-  .ev-stale { opacity: .55; } .ev-live { outline: 2px solid var(--ok); outline-offset: 1px; }
-  .ev-approval { background: var(--alert-fill); } .ev-approval.done { background: var(--line-2); }
+  /* calendar: a month or a week of activity; click a day to read it */
+  .cal { padding: 0; overflow: hidden; }
+  .cal-bar { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 14px 16px; flex-wrap: wrap; border-bottom: 1px solid var(--line); }
+  .cal-nav { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+  .cal-nav h2 { margin: 0 0 0 8px; font: 400 22px/1 var(--display); text-transform: none; padding: 0; color: var(--ink); }
+  .cal-dow { display: grid; grid-template-columns: repeat(7, minmax(0, 1fr)); border-bottom: 1px solid var(--line-2); background: var(--soft); }
+  .cal-dow span { padding: 9px 10px 8px; font: 11px/1 var(--mono); text-transform: uppercase; color: var(--muted); }
+  .cal-grid { display: grid; grid-template-columns: repeat(7, minmax(0, 1fr)); }
+  .day { position: relative; display: flex; flex-direction: column; align-items: flex-start; gap: 7px; min-height: 108px; padding: 10px; text-align: left; border: 0;
+    border-right: 1px solid var(--line); border-bottom: 1px solid var(--line); cursor: pointer; color: var(--ink); border-radius: 0; min-width: 0;
+    background: color-mix(in srgb, var(--ink) calc(var(--heat, 0) * 13%), var(--panel)); }
+  .day:nth-child(7n) { border-right: 0; }
+  .day:hover { background: color-mix(in srgb, var(--ink) calc(var(--heat, 0) * 13% + 6%), var(--panel)); }
+  .day.out { color: var(--muted); } .day.out > * { opacity: .55; }
+  .day.sel { outline: 2px solid var(--ink); outline-offset: -2px; }
+  .day .dn { font: 11px/1 var(--mono); }
+  .day.today .dn { background: var(--ink); color: var(--bg); padding: 3px 5px 2px; }
+  .day .dc { font: 22px/1 var(--mono); }
+  .day .dag { display: flex; gap: 4px 9px; flex-wrap: wrap; font: 11px/1 var(--mono); color: var(--muted); }
+  .day .dag span { display: inline-flex; align-items: center; gap: 4px; }
+  .day .dag i, .dli i { width: 7px; height: 7px; background: var(--c); flex: none; }
+  .day .dmk { position: absolute; top: 8px; right: 8px; font: 11px/1 var(--mono); color: var(--muted); }
+  .day .dmk.pend { color: var(--on-fill); background: var(--alert-fill); padding: 3px 5px 2px; }
+  .day .dh { display: flex; align-items: baseline; gap: 8px; }
+  .day .dw { font: 11px/1 var(--mono); text-transform: uppercase; color: var(--muted); }
+  .day .dsum { font: 11px/1.3 var(--mono); color: var(--muted); }
+  .day .dlist { display: grid; gap: 6px; width: 100%; margin-top: 4px; }
+  .day .dli { display: flex; align-items: center; gap: 7px; font-size: 13px; min-width: 0; }
+  .day .dli .pn { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .day .dli b { font: 11px/1 var(--mono); font-weight: 400; color: var(--muted); }
+  .day .dnone { font-size: 13px; color: var(--muted); font-style: italic; }
+  .cal-grid.week .day { min-height: 360px; }
+  /* the selected day */
+  #side { overflow: hidden; }
+  #side h2 { margin: 0; padding: 0; font: 400 26px/1.04 var(--display); text-transform: none; color: var(--ink); }
+  .dayp { padding: 16px; display: grid; gap: 16px; }
+  .dayp-head { display: flex; align-items: baseline; justify-content: space-between; gap: 8px; flex-wrap: wrap; }
+  .dayp-stats { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); border: 1px solid var(--line); border-radius: var(--r-m); overflow: hidden; }
+  .dayp-stats > div { padding: 10px 12px; border-left: 1px solid var(--line); border-top: 1px solid var(--line); }
+  .dayp-stats > div:nth-child(-n+2) { border-top: 0; } .dayp-stats > div:nth-child(odd) { border-left: 0; }
+  .dayp-stats .k { display: block; font: 11px/1 var(--mono); text-transform: uppercase; color: var(--muted); }
+  .dayp-stats .v { display: block; margin-top: 8px; font: 22px/1 var(--mono); }
+  .hstrip { display: block; width: 100%; height: 12px; }
+  .hstrip .on { fill: var(--ink); } .hstrip .off { fill: var(--soft); }
+  .hlab { display: flex; justify-content: space-between; margin-top: 6px; font: 11px/1 var(--mono); color: var(--muted); }
+  .gp { border-top: 1px solid var(--line); }
+  .gp-h { display: flex; align-items: center; gap: 10px; width: 100%; padding: 12px 0; background: none; border: 0; text-align: left; cursor: pointer; }
+  .gp-h .chev { width: 12px; flex: none; font: 11px/1 var(--mono); color: var(--muted); }
+  .gp-h .txt { min-width: 0; display: flex; flex-direction: column; gap: 3px; flex: 1; }
+  .gp-b { display: grid; gap: 1px; padding-bottom: 10px; }
+  .gp-b .exp-row { grid-template-columns: 52px minmax(0, 1fr) auto; }
+  .gp-b .exp-row .c { display: none; }
 
   /* inbox */
   .badge-n { display: inline-grid; place-items: center; min-width: 17px; height: 17px; padding: 0 4px; margin-left: 6px; border-radius: var(--r-s);
@@ -353,7 +402,7 @@
   .agent-title { display: flex; align-items: center; gap: 10px; }
   .agent-title h2 { margin: 0; font: 400 22px/1 var(--display); }
   .agent-mark { width: 9px; height: 9px; background: var(--signal); }
-  .agent { display: grid; grid-template-columns: minmax(0, 1fr) 340px; height: max(540px, calc(100vh - 292px)); min-height: 0; }
+  .mgr-split { display: grid; grid-template-columns: minmax(0, 1fr) 340px; height: max(540px, calc(100vh - 292px)); min-height: 0; }
   .agent-main { display: flex; flex-direction: column; min-width: 0; min-height: 0; border-right: 1px solid var(--line); }
   .agent-side { overflow-y: auto; padding: 16px; display: grid; gap: 20px; align-content: start; background: color-mix(in srgb, var(--soft) 55%, var(--panel)); }
   .agent-side { align-self: stretch; }
@@ -392,7 +441,7 @@
   .launch code { word-break: break-all; }
   #mgrBody[hidden], #mgrAgent[hidden] { display: none !important; }
   @media (max-width: 960px) {
-    .agent { grid-template-columns: 1fr; height: auto; }
+    .mgr-split { grid-template-columns: 1fr; height: auto; }
     .agent-main { height: 70vh; border-right: 0; border-bottom: 1px solid var(--line); }
     .agent-side { max-height: none; }
   }
@@ -440,8 +489,15 @@
     .stat .v { font-size: 22px; }
     main { padding: 0 16px 16px; }
     main[data-view="calendar"] { grid-template-columns: minmax(0, 1fr); }
-    .lab { padding: 8px 10px; } .lab .agi { display: none; } .lab .task { display: none; }
+    .lab { padding: 10px; } .lab .agi { display: none; }
     .tick-l:nth-child(even) { display: none; }
+    .exp { padding-left: 16px; }
+    .exp-row { grid-template-columns: 52px minmax(0, 1fr) auto; } .exp-row .c { display: none; }
+    .cal-dow span { padding: 8px 4px 7px; text-align: center; }
+    .day { min-height: 66px; padding: 6px; gap: 4px; align-items: center; } .day .dag { display: none; } .day .dc { font-size: 11px; }
+    .day .dmk { position: static; }
+    .cal-grid.week { grid-template-columns: 1fr; } .cal-grid.week .day { min-height: 0; align-items: flex-start; padding: 10px 12px; border-right: 0; }
+    .dayp { padding: 14px 12px; }
     .onboard { grid-template-columns: 1fr; padding: 24px 18px; } .preview { display: none; }
     #detail { right: 16px; left: 16px; width: auto; bottom: 16px; }
     .conn span:last-child { display: none; }
@@ -482,25 +538,23 @@
 <section class="stats" id="stats" aria-label="Summary"></section>
 
 <main id="main" data-view="timeline">
-  <aside class="card" id="side" hidden><h2>Sessions</h2><div id="sessions"></div></aside>
-
   <section class="card" id="tlCard">
     <div class="tl-bar" id="tlBar">
       <div class="seg" role="group" aria-label="Time range" id="ranges"></div>
       <button class="btn" id="back" aria-label="Earlier">‹</button>
       <button class="btn" id="fwd" aria-label="Later">›</button>
       <button class="btn" id="now">Now</button>
+      <input type="date" id="jump" aria-label="Jump to a day">
       <span class="when" id="when"></span>
     </div>
-    <div class="tl" id="tl"></div>
-    <div class="legend" id="legend">
-      <span><i style="background:var(--claude)"></i>Claude Code</span>
-      <span><i style="background:var(--cursor)"></i>Cursor</span>
-      <span><i style="background:var(--codex)"></i>Codex</span>
-      <span><i style="background:var(--grok)"></i>Grok</span>
-      <span><i style="background:var(--alert);border-radius:50%"></i>Needs approval</span>
-      <span>Each bar is one turn (prompt → done). Ringed bars are running now.</span>
+    <div class="tl-filters" id="tlFilters">
+      <div id="fAgents" style="display:contents"></div>
+      <select id="fProject" aria-label="Project"><option value="all">All projects</option></select>
+      <span class="grow"></span>
+      <button class="btn" id="expAll">Expand all</button>
     </div>
+    <div class="tl" id="tl"></div>
+    <div class="legend" id="legend"><span>Each bar is one turn. Click a project to see its turns.</span><span>! needs your approval</span></div>
   </section>
 
   <section class="card" id="mgrCard" hidden>
@@ -508,7 +562,7 @@
       <div class="agent-title"><span class="agent-mark" aria-hidden="true"></span><h2>Manager</h2><span class="chip dim" id="mgrState">…</span></div>
       <div class="seg" role="group" aria-label="Manager view"><button id="mgrTabChat" aria-pressed="true">Chat</button><button id="mgrTabCtl" aria-pressed="false">Controls &amp; log</button></div>
     </div>
-    <div class="agent" id="mgrAgent">
+    <div class="mgr-split" id="mgrAgent">
       <div class="agent-main" id="mgrChat">
         <div class="mchat-log" id="mchatLog" aria-live="polite"></div>
         <div class="agent-dock">
@@ -546,9 +600,24 @@
     </div>
   </section>
 
-  <section class="card cal" id="calCard" hidden><div id="calendar"></div></section>
+  <section class="card cal" id="calCard" hidden>
+    <div class="cal-bar">
+      <div class="cal-nav">
+        <button class="btn" id="calPrev" aria-label="Previous">‹</button>
+        <button class="btn" id="calNext" aria-label="Next">›</button>
+        <button class="btn" id="calToday">Today</button>
+        <h2 id="calTitle"></h2>
+      </div>
+      <div class="seg" role="group" aria-label="Calendar range"><button id="calMonth" aria-pressed="true">Month</button><button id="calWeek" aria-pressed="false">Week</button></div>
+    </div>
+    <div class="cal-dow" id="calDow"></div>
+    <div class="cal-grid" id="calGrid"></div>
+  </section>
+
+  <aside class="card" id="side" hidden aria-label="Selected day"><div class="dayp" id="dayPanel"></div></aside>
 </main>
 
+<div id="tip" hidden></div>
 <div id="detail" class="card" role="dialog" aria-label="Details" hidden><button class="x" id="closeDetail" aria-label="Close">×</button><div id="detailBody"></div></div>
 
 <dialog id="dlgConnect" aria-labelledby="dcT">
@@ -591,7 +660,6 @@
   </div>
 </dialog>
 
-<script src="https://cdn.jsdelivr.net/npm/fullcalendar@6.1.15/index.global.min.js"></script>
 <script>
 const LABEL = { claude: 'Claude', cursor: 'Cursor', codex: 'Codex', grok: 'Grok' };
 const GLYPH = { claude: 'C', cursor: 'Cu', codex: 'Cx', grok: 'Gk' };
@@ -655,7 +723,7 @@ let rangeMs = Number(store.get('range', 6 * H)) || 6 * H;
 let anchorEnd = null;            // null = follow "now"
 let sessions = [], events = [], today = [], usageToday = null;
 let everHadData = false;
-const RANGES = [[1, '1h'], [3, '3h'], [6, '6h'], [12, '12h'], [24, '24h']];
+const RANGES = [[1, '1h'], [3, '3h'], [6, '6h'], [12, '12h'], [24, '24h'], [168, '7d']];
 const win = () => { const end = anchorEnd ?? Date.now() + rangeMs * 0.04; return { start: end - rangeMs, end }; };
 
 const ICONS = {
@@ -835,25 +903,24 @@ async function openUsage(days) {
 $('uRange').addEventListener('click', (e) => { const b = e.target.closest('button'); if (b) openUsage(Number(b.dataset.d)); });
 
 /* ───────── sessions list (calendar view sidebar) ───────── */
-function renderSessions() {
-  const box = $('sessions');
-  if (!sessions.length) { box.innerHTML = '<div class="empty">No sessions yet.</div>'; return; }
-  box.innerHTML = sessions.map((s) => `
-    <div class="sess ${s.state}">
-      <div class="top"><span class="ag" style="background:var(--${agentClass(s.agent)})"></span>
-        <span class="nm">${esc(LABEL[s.agent] || s.agent)} · ${esc(s.project)}</span>
-        <span class="badge ${s.state}">${s.state === 'waiting' ? 'needs approval' : s.state}</span></div>
-      <div class="sub">${esc(s.state === 'waiting' ? s.summary : (s.task || s.summary || '—'))}</div>
-      <div class="sub">${ago(s.lastAt)}</div>
-    </div>`).join('');
-}
-
 /* ───────── timeline ───────── */
 function tickStep(span) {
   const m = 60000;
-  for (const s of [5 * m, 10 * m, 15 * m, 30 * m, H, 2 * H, 3 * H, 6 * H]) if (span / s <= 8) return s;
-  return 6 * H;
+  for (const s of [5 * m, 10 * m, 15 * m, 30 * m, H, 2 * H, 3 * H, 6 * H, 12 * H, 24 * H]) if (span / s <= 8) return s;
+  return 24 * H;
 }
+const sod = (ms) => { const d = new Date(ms); d.setHours(0, 0, 0, 0); return +d; };            // local start of day
+const addDays = (ms, n) => { const d = new Date(ms); d.setDate(d.getDate() + n); return +d; };  // DST-safe
+const monday = (ms) => { const d = new Date(sod(ms)); d.setDate(d.getDate() - ((d.getDay() + 6) % 7)); return +d; };
+const isoDay = (ms) => new Date(ms).toLocaleDateString('en-CA');
+const ticksAt = (start, end, step) => {      // ticks on local clock hours (a +5:30 zone must not show 11:30 as "11")
+  const out = [];
+  if (step >= 12 * H) { for (let d = sod(start); d < end; d = addDays(d, 1)) { out.push(d); if (step === 12 * H) out.push(d + 12 * H); } return out; }
+  const off = -new Date(start).getTimezoneOffset() * 60000;
+  for (let t = Math.ceil((start + off) / step) * step - off; t < end; t += step) out.push(t);
+  return out;
+};
+const tickLabel = (t, step) => step >= 12 * H ? new Date(t).toLocaleDateString([], { weekday: 'short', day: 'numeric' }) : fmtTime(t, step < H);
 function renderRanges() {
   $('ranges').innerHTML = RANGES.map(([h, l]) => `<button data-h="${h}" aria-pressed="${rangeMs === h * H}">${l}</button>`).join('');
 }
@@ -879,72 +946,143 @@ function renderOnboarding() {
     </div></div>`;
 }
 
+const AGENTS = [['claude', 'Claude'], ['cursor', 'Cursor'], ['codex', 'Codex'], ['grok', 'Grok']];
+let tlAgent = store.get('tlAgent', 'all'), tlProject = store.get('tlProject', 'all');
+const openRows = new Set();          // lanes the user opened; kept across the 5 s refresh
+let laneKeys = [];
+const projectOf = (p) => (p.cwd || '').split('/').filter(Boolean).pop() || sessions.find((s) => s.id === p.session)?.project || 'session';
+const turnText = (p) => p.task || p.summary || '';
+
+function renderFilters(projects) {
+  if (tlProject !== 'all' && !projects.includes(tlProject)) projects.push(tlProject);
+  $('fAgents').innerHTML = [['all', 'All'], ...AGENTS].map(([k, l]) =>
+    `<button class="fchip" data-agent="${k}" aria-pressed="${tlAgent === k}"${k === 'all' ? '' : ` style="--c:var(--${k})"`}>${k === 'all' ? '' : '<i></i>'}${l}</button>`).join('');
+  const sel = $('fProject'), sig = projects.join('\u0001');
+  if (sel.dataset.sig !== sig) { sel.innerHTML = '<option value="all">All projects</option>' + projects.map((x) => `<option value="${esc(x)}">${esc(x)}</option>`).join(''); sel.dataset.sig = sig; }
+  sel.value = tlProject;
+}
+
 function renderTimeline() {
   if (!everHadData) return renderOnboarding();
-  $('tlBar').hidden = false; $('legend').hidden = false;
+  $('tlBar').hidden = false; $('tlFilters').hidden = false; $('legend').hidden = false;
   const { start, end } = win(), span = end - start, now = Date.now();
   const pct = (t) => (t - start) / span * 100;
   const rank = { waiting: 0, running: 1, idle: 2, stale: 3, ended: 4 };
   const meta = new Map(sessions.map((s) => [s.id, s]));
-  const bySession = new Map();
+  const allProjects = new Set(), groups = new Map();
   events.forEach((e, i) => {
-    const id = e.extendedProps.session; if (!id) return;
-    if (!bySession.has(id)) bySession.set(id, []);
-    bySession.get(id).push(i);
+    const p = e.extendedProps; if (!p.session) return;
+    const agent = meta.get(p.session)?.agent || p.agent, project = projectOf(p);
+    allProjects.add(project);
+    if (tlAgent !== 'all' && agentClass(agent) !== tlAgent) return;
+    if (tlProject !== 'all' && project !== tlProject) return;
+    const key = agentClass(agent) + '|' + project;
+    let g = groups.get(key); if (!g) groups.set(key, g = { key, agent, project, idx: [], sess: new Set() });
+    g.idx.push(i); g.sess.add(p.session);
   });
-  const rows = [...bySession.keys()].map((id) => ({ id, m: meta.get(id), idx: bySession.get(id) }))
-    .sort((a, b) => (rank[a.m?.state] ?? 9) - (rank[b.m?.state] ?? 9) || (b.m?.lastAt ?? 0) - (a.m?.lastAt ?? 0));
+  renderFilters([...allProjects].sort((a, b) => a.localeCompare(b)));
 
   $('when').textContent = `${new Date(start).toLocaleDateString([], { month: 'short', day: 'numeric' })} ${fmtTime(start)} – ${fmtTime(end)}`;
   $('now').disabled = anchorEnd === null;
+  if (document.activeElement !== $('jump')) $('jump').value = isoDay(end - 1);
+
+  const rows = [...groups.values()].map((g) => {
+    const ms = [...g.sess].map((id) => meta.get(id)).filter(Boolean);
+    return { ...g, state: ms.map((m) => m.state).sort((a, b) => (rank[a] ?? 9) - (rank[b] ?? 9))[0] || 'idle', lastAt: Math.max(0, ...ms.map((m) => m.lastAt)) };
+  }).sort((a, b) => (rank[a.state] ?? 9) - (rank[b.state] ?? 9) || b.lastAt - a.lastAt);
+  laneKeys = rows.map((r) => r.key);
+  $('expAll').textContent = rows.length && rows.every((r) => openRows.has(r.key)) ? 'Collapse all' : 'Expand all';
+  $('expAll').disabled = !rows.length;
+
+  if (!rows.length) {
+    const filtered = tlAgent !== 'all' || tlProject !== 'all';
+    $('tl').innerHTML = filtered
+      ? `<div class="empty">Nothing matches these filters in this window. <button class="btn" data-clear-filters>Clear filters</button></div>`
+      : `<div class="empty">No agent activity in this window. Widen the range or press Now.</div>`;
+    return;
+  }
 
   const step = tickStep(span);
   let ticks = '', lines = '';
-  for (let t = Math.ceil(start / step) * step; t < end; t += step) {
-    const p = pct(t);
-    if (p < 1 || p > 99) continue;
-    ticks += `<span class="tick-l" style="left:${p}%">${fmtTime(t, step < H)}</span>`;
+  for (const t of ticksAt(start, end, step)) {
+    const p = pct(t); if (p < 1 || p > 99) continue;
+    ticks += `<span class="tick-l" style="left:${p}%">${tickLabel(t, step)}</span>`;
     lines += `<div class="vline" style="left:${p}%"></div>`;
   }
   const np = pct(now);
   if (np >= 0 && np <= 100) lines += `<div class="nowline" style="left:${np}%"><span>NOW</span></div>`;
 
-  if (!rows.length) {
-    $('tl').innerHTML = `<div class="empty">No agent activity in this window. Widen the range or press Now.</div>`;
-    return;
-  }
-
-  const body = rows.map(({ m, idx }) => {
-    const first = events[idx[0]].extendedProps;
-    const agent = m?.agent || first.agent;
-    const project = m?.project || (first.cwd || '').split('/').filter(Boolean).pop() || 'session';
-    const state = m?.state || 'idle';
-    const blocks = idx.map((i) => {
-      const e = events[i], p = e.extendedProps, s = +new Date(e.start), f = +new Date(e.end);
-      if (p.kind === 'approval') {
-        if (s < start || s > end) return '';
-        return `<button class="mk ${p.pending ? 'pending' : 'done'}" data-i="${i}" style="left:${pct(s)}%" title="${esc(p.task)}" aria-label="Approval request">${p.pending ? '!' : '✓'}</button>`;
-      }
-      const l = Math.max(0, pct(s)), r = Math.min(100, pct(f));
-      if (r <= 0 || l >= 100) return '';
-      const label = p.task || p.summary || '';
-      const spend = p.tokens ? ` · ${fmtUsd(p.cost)} · ${fmtTok(p.tokens)} tokens` : '';
-      return `<button class="blk ${agentClass(p.agent)} ${p.live ? 'live' : ''} ${p.stale ? 'stale' : ''}" data-i="${i}"
-        style="left:${l}%;width:${Math.max(r - l, 0.2)}%" title="${esc(label + spend)}">${esc(label)}</button>`;
-    }).join('');
-    const status = state === 'waiting' ? '<b class="st waiting">Needs approval</b>'
-      : state === 'running' ? '<b class="st running">Running</b>'
-      : `<span>${state === 'stale' ? 'Went quiet' : state === 'ended' ? 'Ended' : 'Idle'}</span>`;
-    return `<div class="row ${state}">
-      <div class="lab"><span class="agi" style="background:var(--${agentClass(agent)})">${GLYPH[agent] || '•'}</span>
-        <div class="txt"><span class="nm">${esc(LABEL[agent] || agent)} · ${esc(project)}</span>
-        <span class="sub">${status}${m ? ' · ' + ago(m.lastAt) : ''}${m?.tokens ? ` · <span class="cost">${fmtUsd(m.cost)}</span>` : ''}</span>
-        <span class="sub task">${esc(m?.summary || m?.task || '')}</span></div></div>
-      <div class="track">${blocks}</div></div>`;
+  const body = rows.map((g) => {
+    const open = openRows.has(g.key);
+    const turns = g.idx.map((i) => ({ i, e: events[i] })).filter((x) => x.e.extendedProps.kind === 'turn')
+      .map(({ i, e }) => ({ i, s: +new Date(e.start), f: +new Date(e.end), p: e.extendedProps }))
+      .filter((x) => pct(x.f) > 0 && pct(x.s) < 100).sort((a, b) => a.s - b.s);
+    const geo = (t) => { const l = Math.max(0, pct(t.s)), r = Math.min(100, pct(t.f)); return { l, r, w: Math.max(r - l, 0.35) }; };
+    let bars;
+    if (open) {
+      bars = turns.map((t) => { const { l, w } = geo(t);
+        return `<button class="blk ${agentClass(t.p.agent)} ${t.p.live ? 'live' : ''} ${t.p.stale ? 'stale' : ''}" data-i="${t.i}" style="left:${l}%;width:${w}%">${w >= 7 ? esc(turnText(t.p)) : ''}</button>`; }).join('');
+    } else {   // a closed lane merges turns that nearly touch, so a busy hour reads as one bar
+      const cl = [];
+      for (const t of turns) { const { l, r } = geo(t), c = cl[cl.length - 1];
+        if (c && l - c.r < 0.7) { c.r = Math.max(c.r, r); c.items.push(t); } else cl.push({ l, r, items: [t] }); }
+      bars = cl.map((c) => { const one = c.items.length === 1, t = c.items[0], w = Math.max(c.r - c.l, 0.35);
+        return `<button class="blk ${agentClass(t.p.agent)} ${c.items.some((x) => x.p.live) ? 'live' : ''} ${c.items.every((x) => x.p.stale) ? 'stale' : ''}"
+          ${one ? `data-i="${t.i}"` : `data-c="${c.items.map((x) => x.i).join(',')}"`} style="left:${c.l}%;width:${w}%">${one ? (w >= 14 ? esc(turnText(t.p)) : '') : `<b>${c.items.length}</b>`}</button>`; }).join('');
+    }
+    const marks = g.idx.map((i) => ({ i, e: events[i] })).filter((x) => x.e.extendedProps.kind === 'approval' && (open || x.e.extendedProps.pending))
+      .map(({ i, e }) => { const t = +new Date(e.start); if (t < start || t > end) return '';
+        return `<button class="mk ${e.extendedProps.pending ? 'pending' : 'done'}" data-i="${i}" style="left:${pct(t)}%" aria-label="Approval request">${e.extendedProps.pending ? '!' : '✓'}</button>`; }).join('');
+    const status = g.state === 'waiting' ? '<b class="st waiting">Needs approval</b>' : g.state === 'running' ? '<b class="st running">Running</b>' : `<span>${g.lastAt ? ago(g.lastAt) : 'Idle'}</span>`;
+    const exp = !open ? '' : `<div class="exp">${turns.length ? turns.slice().reverse().slice(0, 30).map((t) => `
+        <button class="exp-row" data-i="${t.i}"><span class="t">${fmtTime(t.s)}</span><span class="tx">${esc(turnText(t.p) || '—')}</span>
+          <span class="d">${t.p.live ? 'running' : fmtDur(t.f - t.s)}</span><span class="c">${t.p.tokens ? fmtUsd(t.p.cost) : ''}</span></button>`).join('')
+        + (turns.length > 30 ? `<div class="exp-none">${turns.length - 30} earlier turns in this window. Narrow the range to see them.</div>` : '')
+      : '<div class="exp-none">No turns in this window.</div>'}</div>`;
+    return `<div class="grp ${g.state}" data-key="${esc(g.key)}"><div class="lane ${g.state}">
+      <button class="lab" data-toggle="${esc(g.key)}" aria-expanded="${open}"><span class="chev">${open ? '−' : '+'}</span>
+        <span class="agi" style="background:var(--${agentClass(g.agent)})">${GLYPH[g.agent] || '•'}</span>
+        <span class="txt"><span class="nm">${esc(g.project)}</span><span class="sub">${esc(LABEL[g.agent] || g.agent)} · ${status} · ${turns.length} turn${turns.length === 1 ? '' : 's'}</span></span></button>
+      <div class="track">${bars}${marks}</div></div>${exp}</div>`;
   }).join('');
 
   $('tl').innerHTML = `<div class="axis"><div></div><div class="track">${ticks}</div></div>${body}<div class="lines">${lines}</div>`;
 }
+
+/* filters, expanding lanes, jumping to a day */
+$('fAgents').addEventListener('click', (e) => {
+  const b = e.target.closest('[data-agent]'); if (!b) return;
+  tlAgent = b.dataset.agent; store.set('tlAgent', tlAgent); renderTimeline();
+});
+$('fProject').addEventListener('change', (e) => { tlProject = e.target.value; store.set('tlProject', tlProject); renderTimeline(); });
+$('expAll').onclick = () => { if (laneKeys.every((k) => openRows.has(k))) openRows.clear(); else laneKeys.forEach((k) => openRows.add(k)); renderTimeline(); };
+$('jump').addEventListener('change', (e) => {
+  if (!e.target.value) return;
+  const end = addDays(+new Date(e.target.value + 'T00:00'), 1);
+  anchorEnd = end >= Date.now() ? null : end; tick();
+});
+
+/* hover card: the one place the full text of a bar lives */
+const tip = $('tip');
+function tipHtml(el) {
+  const list = el.dataset.c ? el.dataset.c.split(',').map((i) => events[+i]) : [events[+el.dataset.i]];
+  if (!list[0]) return '';
+  if (list.length > 1) {
+    const s = Math.min(...list.map((e) => +new Date(e.start))), f = Math.max(...list.map((e) => +new Date(e.end)));
+    return `<b>${list.length} turns</b>${fmtTime(s)} – ${fmtTime(f)}<br>${list.slice(0, 3).map((e) => esc(turnText(e.extendedProps).slice(0, 60) || '—')).join('<br>')}${list.length > 3 ? `<br>+${list.length - 3} more · click to open` : '<br>click to open'}`;
+  }
+  const e = list[0], p = e.extendedProps, s = +new Date(e.start), f = +new Date(e.end);
+  if (p.kind === 'approval') return `<b>${p.pending ? 'Needs approval' : 'Approval handled'}</b>${esc(p.task || '')}<br>${fmtTime(s)}`;
+  return `<b>${esc(turnText(p) || 'Turn')}</b>${fmtTime(s)} · ${p.live ? 'running' : fmtDur(f - s)}${p.tokens ? ` · ${fmtUsd(p.cost)}` : ''}${p.tools ? ` · ${p.tools} tool calls` : ''}`;
+}
+$('tl').addEventListener('mousemove', (ev) => {
+  const el = ev.target.closest('.blk, .mk');
+  if (!el) { tip.hidden = true; return; }
+  tip.innerHTML = tipHtml(el); tip.hidden = !tip.innerHTML;
+  tip.style.left = Math.min(ev.clientX + 14, innerWidth - tip.offsetWidth - 8) + 'px';
+  tip.style.top = Math.min(ev.clientY + 18, innerHeight - tip.offsetHeight - 8) + 'px';
+});
+$('tl').addEventListener('mouseleave', () => { tip.hidden = true; });
 
 /* ───────── details ───────── */
 function showDetail(title, start, end, p) {
@@ -965,7 +1103,13 @@ function showDetail(title, start, end, p) {
 }
 $('closeDetail').onclick = () => { $('detail').hidden = true; };
 $('tl').addEventListener('click', (ev) => {
+  tip.hidden = true;
   if (ev.target.closest('[data-open-connect]')) return openConnect();
+  if (ev.target.closest('[data-clear-filters]')) { tlAgent = 'all'; tlProject = 'all'; store.set('tlAgent', 'all'); store.set('tlProject', 'all'); return renderTimeline(); }
+  const tg = ev.target.closest('[data-toggle]');
+  if (tg) { const k = tg.dataset.toggle; openRows.has(k) ? openRows.delete(k) : openRows.add(k); return renderTimeline(); }
+  const c = ev.target.closest('[data-c]');
+  if (c) { openRows.add(c.closest('.grp').dataset.key); return renderTimeline(); }
   const b = ev.target.closest('[data-i]'); if (!b) return;
   const e = events[+b.dataset.i];
   showDetail(e.title, +new Date(e.start), +new Date(e.end), e.extendedProps);
@@ -1147,8 +1291,7 @@ function renderThread() {
   const near = box.scrollHeight - box.scrollTop - box.clientHeight < 80;
   $('ibHead').innerHTML = `<span class="ag" style="background:var(--${agentClass(t.agent)})"></span><b>${esc(LABEL[t.agent] || t.agent)} · ${esc(t.project)}</b>`;
   box.innerHTML = t.messages.map((m) => `
-    <div class="bub ${m.role} ${m.role === 'agent' && m.question ? 'q' : ''}">${fmtMsg(m.text)}
-      ${m.role === 'user' ? statusLine(m) : `<span class="meta">${fmtTime(m.at)}${m.question ? ' · waiting for your answer' : ''}</span>`}</div>`).join('');
+    <div class="bub ${m.role} ${m.role === 'agent' && m.question ? 'q' : ''}">${fmtMsg(m.text)}${m.role === 'user' ? statusLine(m) : `<span class="meta">${fmtTime(m.at)}${m.question ? ' · waiting for your answer' : ''}</span>`}</div>`).join('');
   if (near || box.dataset.s !== t.session) box.scrollTop = box.scrollHeight;
   box.dataset.s = t.session;
   const can = t.canReply;
@@ -1431,29 +1574,136 @@ $('mgrBody').addEventListener('submit', async (e) => {
   await loadManager(true);
 });
 
-/* ───────── calendar view ───────── */
-let cal;
-function calHeight() { return Math.max(420, innerHeight - $('calCard').getBoundingClientRect().top - 36); }
-function initCalendar() {
-  if (cal) return;
-  if (!window.FullCalendar) { $('calendar').innerHTML = '<div class="empty">Could not load the calendar library from the CDN. Check your connection and reload.</div>'; return; }
-  cal = new FullCalendar.Calendar($('calendar'), {
-    initialView: 'timeGridDay',   // turns last minutes; a week grid squeezes them into slivers
-    headerToolbar: { left: 'prev,next today', center: 'title', right: 'timeGridDay,timeGridWeek,listWeek' },
-    buttonText: { today: 'Today', day: 'Day', week: 'Week', list: 'List' },
-    height: calHeight(), nowIndicator: true, allDaySlot: false,
-    slotDuration: '00:30:00', slotLabelInterval: '01:00', eventMinHeight: 24,
-    scrollTime: new Date(Date.now() - 2 * H).toTimeString().slice(0, 8),
-    events: (info, ok, fail) => api(`/api/calendar?start=${encodeURIComponent(info.startStr)}&end=${encodeURIComponent(info.endStr)}`).then(ok).catch(fail),
-    eventClassNames: ({ event: e }) => {
-      const p = e.extendedProps;
-      if (p.kind === 'approval') return ['ev-approval', p.pending ? '' : 'done'];
-      return [`ev-${agentClass(p.agent)}`, p.live ? 'ev-live' : '', p.stale ? 'ev-stale' : ''];
-    },
-    eventClick: ({ event: e }) => showDetail(e.title, +e.start, +e.end, e.extendedProps),
-  });
-  cal.render();
+/* ───────── calendar view: a month or a week; click a day to read it ───────── */
+let calMode = store.get('calMode', 'month') === 'week' ? 'week' : 'month';
+let calCursor = Date.now(), calSel = sod(Date.now()), calEvents = [], calRangeKey = '', calFetched = 0;
+const calGrp = new Map();            // day panel groups the user opened or closed
+const DOW = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'];
+function calRange() {
+  if (calMode === 'week') { const st = monday(calCursor); return { start: st, end: addDays(st, 7) }; }
+  const first = new Date(calCursor); first.setDate(1);
+  const st = monday(+first); return { start: st, end: addDays(st, 42) };      // six rows, so the grid never jumps in height
 }
+const calKey = () => { const r = calRange(); return r.start + '-' + r.end; };
+const sameMonth = (a, b) => { const x = new Date(a), y = new Date(b); return x.getFullYear() === y.getFullYear() && x.getMonth() === y.getMonth(); };
+function calSnap() {                  // keep the selected day inside what is shown
+  const { start, end } = calRange(), today = sod(Date.now());
+  const ok = calSel >= start && calSel < end && (calMode === 'week' || sameMonth(calSel, calCursor));
+  if (ok) return;
+  if (today >= start && today < end && (calMode === 'week' || sameMonth(today, calCursor))) calSel = today;
+  else if (calMode === 'week') calSel = start;
+  else { const f = new Date(calCursor); f.setDate(1); calSel = sod(+f); }
+}
+async function calLoad(force = false) {
+  const { start, end } = calRange(), key = calKey(), now = Date.now();
+  const live = now >= start && now < end;
+  if (!force && key === calRangeKey && !(live && now - calFetched > (calMode === 'month' ? 30000 : 10000))) return;
+  const iso = (ms) => encodeURIComponent(new Date(ms).toISOString());
+  try {
+    const ev = await api(`/api/calendar?start=${iso(start)}&end=${iso(end)}`);
+    if (key !== calKey()) return;      // the user moved on while this loaded
+    calEvents = ev; calRangeKey = key; calFetched = Date.now();
+  } catch (e) { if (e.message !== 'login') toast('Could not load the calendar'); return; }
+  calRender();
+}
+function calGo(fn) { fn(); calSnap(); calEvents = []; calRangeKey = ''; calRender(); calLoad(true); }
+function bucketDays() {
+  const days = new Map();
+  for (const e of calEvents) {
+    const p = e.extendedProps, t = +e.start, key = sod(t);
+    let d = days.get(key); if (!d) days.set(key, d = { key, turns: [], marks: [], ms: 0, cost: 0, pending: 0, agents: new Map(), groups: new Map() });
+    if (p.kind === 'approval') { d.marks.push(e); if (p.pending) d.pending++; continue; }
+    d.turns.push(e); d.ms += Math.max(0, +e.end - t); d.cost += p.cost || 0;
+    const ac = agentClass(p.agent), pk = ac + '|' + projectOf(p);
+    d.agents.set(ac, (d.agents.get(ac) || 0) + 1);
+    let g = d.groups.get(pk); if (!g) d.groups.set(pk, g = { key: pk, agent: p.agent, project: projectOf(p), turns: [], marks: [], ms: 0, last: 0 });
+    g.turns.push(e); g.ms += Math.max(0, +e.end - t); g.last = Math.max(g.last, t);
+  }
+  for (const d of days.values()) for (const m of d.marks) {
+    const g = d.groups.get(agentClass(m.extendedProps.agent) + '|' + projectOf(m.extendedProps)); if (g) g.marks.push(m);
+  }
+  return days;
+}
+function calRender() {
+  const { start, end } = calRange(), days = bucketDays(), today = sod(Date.now());
+  $('calTitle').textContent = calMode === 'week'
+    ? `${new Date(start).toLocaleDateString([], { day: 'numeric', month: 'short' })} – ${new Date(addDays(start, 6)).toLocaleDateString([], { day: 'numeric', month: 'short', year: 'numeric' })}`
+    : new Date(calCursor).toLocaleDateString([], { month: 'long', year: 'numeric' });
+  $('calMonth').setAttribute('aria-pressed', calMode === 'month'); $('calWeek').setAttribute('aria-pressed', calMode === 'week');
+  $('calDow').hidden = calMode === 'week';
+  $('calDow').innerHTML = DOW.map((d) => `<span>${d}</span>`).join('');
+  $('calGrid').className = 'cal-grid ' + calMode;
+  let max = 1; for (let d = start; d < end; d = addDays(d, 1)) max = Math.max(max, days.get(d)?.turns.length || 0);
+  let html = '', i = 0;
+  for (let d = start; d < end; d = addDays(d, 1), i++) {
+    const b = days.get(d), n = b ? b.turns.length : 0, dt = new Date(d);
+    const cls = `day ${calMode === 'month' && !sameMonth(d, calCursor) ? 'out' : ''} ${d === today ? 'today' : ''} ${d === calSel ? 'sel' : ''}`;
+    const label = `${dt.toLocaleDateString([], { weekday: 'long', day: 'numeric', month: 'long' })}: ${n} turn${n === 1 ? '' : 's'}${b?.pending ? ', needs approval' : ''}`;
+    const mk = b ? (b.pending ? '<span class="dmk pend">!</span>' : b.marks.length ? `<span class="dmk">✓${b.marks.length}</span>` : '') : '';
+    if (calMode === 'week') {
+      const gs = b ? [...b.groups.values()].sort((x, y) => y.last - x.last) : [];
+      html += `<button class="${cls}" data-day="${d}" style="--heat:${(n / max).toFixed(2)}" aria-pressed="${d === calSel}" aria-label="${esc(label)}">
+        <span class="dh"><span class="dw">${DOW[i]}</span><span class="dn">${dt.getDate()}</span></span>${mk}
+        ${n ? `<span class="dsum">${n} turn${n === 1 ? '' : 's'} · ${fmtDur(b.ms)}</span>
+        <span class="dlist">${gs.slice(0, 8).map((g) => `<span class="dli" style="--c:var(--${agentClass(g.agent)})"><i></i><span class="pn">${esc(g.project)}</span><b>${g.turns.length}</b></span>`).join('')}${gs.length > 8 ? `<span class="dsum">+${gs.length - 8} more</span>` : ''}</span>`
+          : '<span class="dnone">No activity</span>'}</button>`;
+    } else {
+      html += `<button class="${cls}" data-day="${d}" style="--heat:${(n / max).toFixed(2)}" aria-pressed="${d === calSel}" aria-label="${esc(label)}">
+        <span class="dn">${dt.getDate()}</span>${mk}${n ? `<span class="dc">${n}</span>
+        <span class="dag">${[...b.agents].map(([a, c]) => `<span style="--c:var(--${a})"><i></i>${c}</span>`).join('')}</span>` : ''}</button>`;
+    }
+  }
+  $('calGrid').innerHTML = html;
+  dayPanel(days.get(calSel));
+}
+function dayPanel(b) {
+  const d = new Date(calSel), n = b ? b.turns.length : 0, isToday = calSel === sod(Date.now());
+  const hours = new Array(24).fill(0);
+  if (b) for (const e of b.turns) {
+    const s = +e.start, f = +e.end;
+    for (let h = 0; h < 24; h++) { const hs = calSel + h * H, he = hs + H; hours[h] += Math.max(0, Math.min(f, he) - Math.max(s, hs)) / 60000; }
+  }
+  const gs = b ? [...b.groups.values()].sort((x, y) => y.last - x.last) : [];
+  const grpOpen = (g) => { const k = calSel + '|' + g.key; return calGrp.has(k) ? calGrp.get(k) : gs.length <= 3; };
+  $('dayPanel').innerHTML = `
+    <div class="dayp-head"><h2>${esc(d.toLocaleDateString([], { weekday: 'long', day: 'numeric', month: 'short' }))}</h2>${isToday ? '<span class="chip dim">today</span>' : ''}</div>
+    <div class="dayp-stats">
+      <div><span class="k">Turns</span><span class="v">${n}</span></div>
+      <div><span class="k">Agent time</span><span class="v">${b ? fmtDur(b.ms) : '0 min'}</span></div>
+      <div><span class="k">Cost</span><span class="v">${b && b.cost ? fmtUsd(b.cost) : '$0'}</span></div>
+      <div><span class="k">Approvals</span><span class="v">${b ? b.marks.length : 0}</span></div>
+    </div>
+    <div><svg class="hstrip" viewBox="0 0 240 12" preserveAspectRatio="none" role="img" aria-label="Activity by hour">${hours.map((m, h) =>
+      m > 0 ? `<rect class="on" x="${h * 10}" width="9" height="12" style="opacity:${(.25 + .75 * Math.min(1, m / 60)).toFixed(2)}"/>` : `<rect class="off" x="${h * 10}" width="9" height="12"/>`).join('')}</svg>
+      <div class="hlab"><span>00</span><span>06</span><span>12</span><span>18</span><span>24</span></div></div>
+    ${gs.length ? `<div>${gs.map((g) => { const open = grpOpen(g), k = esc(g.key);
+      const rows = [...g.turns.map((e) => ({ e, t: +e.start, appr: false })), ...g.marks.map((e) => ({ e, t: +e.start, appr: true }))].sort((x, y) => y.t - x.t);
+      return `<div class="gp"><button class="gp-h" data-gp="${k}" aria-expanded="${open}"><span class="chev">${open ? '−' : '+'}</span>
+        <span class="agi" style="background:var(--${agentClass(g.agent)})">${GLYPH[g.agent] || '•'}</span>
+        <span class="txt"><span class="nm">${esc(g.project)}</span><span class="sub">${esc(LABEL[g.agent] || g.agent)} · ${g.turns.length} turn${g.turns.length === 1 ? '' : 's'} · ${fmtDur(g.ms)}</span></span></button>
+        ${open ? `<div class="gp-b">${rows.map(({ e, t, appr }) => `<button class="exp-row ${appr ? 'appr' : ''}" data-ev="${calEvents.indexOf(e)}"><span class="t">${fmtTime(t)}</span>
+          <span class="tx">${appr ? (e.extendedProps.pending ? '! ' : '✓ ') : ''}${esc(appr ? e.extendedProps.task || 'approval' : turnText(e.extendedProps) || '—')}</span>
+          <span class="d">${appr ? '' : e.extendedProps.live ? 'running' : fmtDur(+e.end - t)}</span></button>`).join('')}</div>` : ''}</div>`; }).join('')}</div>`
+      : '<div class="empty">No agent activity on this day.</div>'}`;
+}
+
+$('calPrev').onclick = () => calGo(() => { calMode === 'week' ? calCursor = addDays(calCursor, -7) : (() => { const x = new Date(calCursor); x.setDate(1); x.setMonth(x.getMonth() - 1); calCursor = +x; })(); });
+$('calNext').onclick = () => calGo(() => { calMode === 'week' ? calCursor = addDays(calCursor, 7) : (() => { const x = new Date(calCursor); x.setDate(1); x.setMonth(x.getMonth() + 1); calCursor = +x; })(); });
+$('calToday').onclick = () => calGo(() => { calCursor = Date.now(); calSel = sod(Date.now()); });
+$('calMonth').onclick = () => calGo(() => { calMode = 'month'; store.set('calMode', 'month'); });
+$('calWeek').onclick = () => calGo(() => { calMode = 'week'; store.set('calMode', 'week'); calCursor = calSel; });
+$('calGrid').addEventListener('click', (e) => {
+  const b = e.target.closest('[data-day]'); if (!b) return;
+  calSel = +b.dataset.day;
+  if (calMode === 'month' && !sameMonth(calSel, calCursor)) return calGo(() => { calCursor = calSel; });
+  calRender();
+});
+$('dayPanel').addEventListener('click', (e) => {
+  const g = e.target.closest('[data-gp]');
+  if (g) { const k = calSel + '|' + g.dataset.gp; calGrp.set(k, g.getAttribute('aria-expanded') !== 'true'); return calRender(); }
+  const r = e.target.closest('[data-ev]'); if (!r) return;
+  const ev = calEvents[+r.dataset.ev]; if (ev) showDetail(ev.title, +ev.start, +ev.end, ev.extendedProps);
+});
 
 /* ───────── view switching + data ───────── */
 function setView(v) {
@@ -1470,7 +1720,7 @@ function setView(v) {
   $('vManager').setAttribute('aria-pressed', v === 'manager');
   if (v === 'manager') loadManager();
   $('side').hidden = v !== 'calendar';
-  if (v === 'calendar') { initCalendar(); cal && (cal.setOption('height', calHeight()), cal.updateSize(), cal.refetchEvents()); }
+  if (v === 'calendar') { calSnap(); calRender(); calLoad(true); }
   tick();
 }
 $('vTimeline').onclick = () => setView('timeline');
@@ -1516,7 +1766,7 @@ async function tick() {
     if (view === 'manager') await loadManager();
     if (sessions.length || events.length || today.length) everHadData = true;
     renderStats();
-    if (view === 'timeline') renderTimeline(); else if (view === 'calendar') { renderSessions(); cal && cal.refetchEvents(); }
+    if (view === 'timeline') renderTimeline(); else if (view === 'calendar') calLoad();
     await loadInbox();
     setConn(true);
   } catch (e) { if (e.message !== 'login') setConn(false); }
@@ -1533,7 +1783,6 @@ async function loadMe() {
   } catch {}
 }
 
-addEventListener('resize', () => { if (cal && view === 'calendar') { cal.setOption('height', calHeight()); cal.updateSize(); } });
 document.addEventListener('visibilitychange', () => { if (!document.hidden) tick(); });
 renderRanges();
 loadMe();
