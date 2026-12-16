@@ -503,6 +503,55 @@
     .conn span:last-child { display: none; }
     .dlg-h h3 { font-size: 22px; }
   }
+  /* ───────── reels: one full-height card per session, snap-scrolled ───────── */
+  main[data-view="reels"] { grid-template-columns: minmax(0, 1fr); }
+  #reelsCard { padding: 0; overflow: hidden; position: relative; }
+  .reels { height: calc(100dvh - 150px); min-height: 460px; overflow-y: auto; scroll-snap-type: y mandatory; overscroll-behavior: contain; scrollbar-width: none; }
+  .reels::-webkit-scrollbar { display: none; }
+  .reel { height: 100%; scroll-snap-align: start; scroll-snap-stop: always; position: relative; display: flex; flex-direction: column; justify-content: space-between;
+    padding: 26px 26px 30px; color: var(--on-fill); background: var(--c); cursor: pointer; overflow: hidden; border-bottom: 1px solid rgba(0,0,0,.25); }
+  .reel::before { content: ""; position: absolute; inset: 0; background-image: var(--grain); mix-blend-mode: overlay; opacity: .55; pointer-events: none; }
+  .reel::after { content: attr(data-glyph); position: absolute; right: -2%; bottom: -8%; font: 400 min(46vw, 420px)/1 var(--display); opacity: .09; pointer-events: none; }
+  .reel > * { position: relative; z-index: 1; }
+  .reel-top { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; font-family: var(--mono); font-size: 11px; text-transform: uppercase; }
+  .reel-ag { border: 1px solid currentColor; border-radius: var(--r-s); padding: 3px 7px 2px; }
+  .reel-st { display: inline-flex; align-items: center; gap: 6px; }
+  .reel-st i { width: 8px; height: 8px; border-radius: 50%; background: currentColor; opacity: .6; }
+  .reel-st.running i, .reel-st.waiting i { opacity: 1; animation: reelPulse 1.2s ease-in-out infinite; }
+  .reel-st.waiting { background: var(--on-fill); color: var(--alert-fill); padding: 3px 7px 2px; border-radius: var(--r-s); }
+  @keyframes reelPulse { 50% { transform: scale(1.7); opacity: .35; } }
+  .reel-n { margin-left: auto; opacity: .75; }
+  .reel-body { max-width: 760px; }
+  .reel-proj { font-family: var(--mono); font-size: 12px; opacity: .8; margin-bottom: 10px; word-break: break-all; }
+  .reel-task { font: 400 clamp(26px, 4.4vw, 46px)/1.08 var(--display); margin: 0 0 14px; display: -webkit-box; -webkit-line-clamp: 5; -webkit-box-orient: vertical; overflow: hidden; }
+  .reel-sum { margin: 0; font-size: 16px; opacity: .92; display: -webkit-box; -webkit-line-clamp: 4; -webkit-box-orient: vertical; overflow: hidden; }
+  .reel-foot { display: flex; gap: 8px 18px; flex-wrap: wrap; align-items: center; font-family: var(--mono); font-size: 11px; opacity: .85; }
+  .reel-open { margin-left: auto; border: 1px solid currentColor; border-radius: 999px; padding: 6px 12px 5px; text-transform: uppercase; opacity: 1; }
+  .reels-hint { position: absolute; right: 14px; top: 50%; transform: translateY(-50%); display: flex; flex-direction: column; gap: 6px; z-index: 3; }
+  .reels-hint button { width: 34px; height: 34px; border-radius: 50%; border: 1px solid rgba(236,229,211,.6); background: rgba(27,26,23,.35); color: #ECE5D3; cursor: pointer; }
+  .reels-empty { height: calc(100dvh - 150px); min-height: 360px; display: grid; place-items: center; text-align: center; color: var(--muted); padding: 24px; }
+  /* opened reel: the session's conversation */
+  .reel-sheet { position: absolute; inset: 0; z-index: 5; display: flex; flex-direction: column; background: var(--bg); transform: translateY(100%); transition: transform .28s cubic-bezier(.2,.8,.2,1); }
+  .reel-sheet.open { transform: none; }
+  .reel-sheet .rs-head { display: flex; align-items: center; gap: 10px; padding: 14px 18px; color: var(--on-fill); background: var(--c); }
+  .reel-sheet .rs-head b { font: 400 20px/1.1 var(--display); flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .reel-sheet .rs-head .btn { color: var(--on-fill); border-color: rgba(236,229,211,.6); background: transparent; }
+  .reel-sheet .rs-body { flex: 1; overflow-y: auto; padding: 16px 18px; display: flex; flex-direction: column; gap: 10px; }
+  /* sections swipe like cards */
+  main.swiping { transition: none; }
+  main.fling { transition: transform .22s ease-in, opacity .22s ease-in; }
+  main.settle { transition: transform .26s cubic-bezier(.2,.8,.2,1), opacity .26s; }
+  .swipe-tag { position: fixed; top: 50%; z-index: 30; transform: translateY(-50%); font: 400 13px/1 var(--mono); text-transform: uppercase; padding: 8px 12px 7px; border: 2px solid var(--ink);
+    border-radius: var(--r-m); background: var(--bg); opacity: 0; pointer-events: none; }
+  .swipe-tag.l { left: 14px; } .swipe-tag.r { right: 14px; }
+  @media (max-width: 860px) {
+    .reels, .reels-empty { height: calc(100dvh - 118px); }
+    .reel { padding: 20px 18px 24px; }
+    .reels-hint { display: none; }
+    header .seg { order: 5; width: 100%; overflow-x: auto; scrollbar-width: none; }
+    header .seg button { flex: 1; }
+  }
+  @media (prefers-reduced-motion: reduce) { .reel-st i { animation: none !important; } .reel-sheet { transition: none; } }
 </style>
 </head>
 <body>
@@ -516,6 +565,7 @@
     <button id="vCalendar" aria-pressed="false">Calendar</button>
     <button id="vInbox" aria-pressed="false">Inbox<span class="badge-n" id="inboxBadge" hidden>0</span></button>
     <button id="vManager" aria-pressed="false">Manager</button>
+    <button id="vReels" aria-pressed="false">Reels</button>
   </div>
   <div class="grow"></div>
   <div class="conn"><span class="dot" id="dot"></span><span id="connText">connecting…</span></div>
@@ -580,6 +630,15 @@
       </aside>
     </div>
     <div class="mgr" id="mgrBody" hidden><div class="empty">Loading…</div></div>
+  </section>
+
+  <section class="card" id="reelsCard" hidden>
+    <div class="reels" id="reels" tabindex="0" aria-label="Sessions, one per screen. Scroll for the next."></div>
+    <div class="reels-hint"><button id="reelUp" aria-label="Previous session">↑</button><button id="reelDown" aria-label="Next session">↓</button></div>
+    <div class="reel-sheet" id="reelSheet" aria-hidden="true">
+      <div class="rs-head" id="rsHead"></div>
+      <div class="rs-body ib-msgs" id="rsBody"></div>
+    </div>
   </section>
 
   <section class="card" id="inboxCard" hidden>
@@ -1441,9 +1500,12 @@ function renderChat() {
   if (stick) log.scrollTop = log.scrollHeight;
   $('mchatIdeas').innerHTML = msgs.length ? IDEAS.map((t) => `<button type="button" data-idea="${esc(t)}">${esc(t)}</button>`).join('') : '';
   const L = mchat.launches || [], ST = { pending: ['wait', 'waiting for your Mac'], claimed: ['wait', 'opening…'], started: ['ok', 'window opened'], failed: ['no', 'failed'] };
-  $('mchatLaunch').innerHTML = L.length ? `<div><h2>Sessions it started</h2><p class="lead">With autopilot on, it reads each one's last message when it stops and gives the next instruction.</p>${L.slice(0, 6).map((l) => `<div class="launch"><span class="chip ${ST[l.status][0]}">${ST[l.status][1]}</span>
-      <code>${esc(l.folder)}</code> <span>${esc(l.prompt.slice(0, 90))}</span>${l.status === 'failed' && l.note ? ` <span>· ${esc(l.note)}</span>` : ''} <span>· ${fmtTime(l.at)}</span>
-      ${l.status === 'failed' ? '' : `<label style="display:inline-flex;gap:4px;align-items:center;cursor:pointer" title="When this session stops, the manager reads its last message and gives it the next instruction by itself (at most ${l.maxTurns} times)"><input type="checkbox" data-auto="${l.id}" ${l.auto ? 'checked' : ''}> autopilot ${l.auto ? `(${l.turns}/${l.maxTurns} turns)` : 'off'}</label>`}</div>`).join('')}</div>` : '';
+  const acpLine = mchat.acpRunner
+    ? '<p class="lead"><span class="chip ok">ACP runner on</span> The manager starts Claude or Codex here without a Terminal window and sends each next instruction as a prompt.</p>'
+    : '<p class="lead"><span class="chip dim">ACP runner off</span> New sessions open a Terminal window. To run them with no window (and let the manager start Codex too), run <code>~/.agent-tracker/agent-cal.sh enable-acp</code> on your Mac.</p>';
+  $('mchatLaunch').innerHTML = acpLine + (L.length ? `<div><h2>Sessions it started</h2><p class="lead">With autopilot on, it reads each one's last message when it stops and gives the next instruction.</p>${L.slice(0, 6).map((l) => `<div class="launch"><span class="chip ${ST[l.status][0]}">${l.status === 'started' && l.engine === 'acp' ? 'running over ACP' : ST[l.status][1]}</span>
+      ${l.agent && l.agent !== 'claude' ? `<span class="chip dim">${esc(l.agent)}</span> ` : ''}<code>${esc(l.folder)}</code> <span>${esc(l.prompt.slice(0, 90))}</span>${l.status === 'failed' && l.note ? ` <span>· ${esc(l.note)}</span>` : ''} <span>· ${fmtTime(l.at)}</span>
+      ${l.status === 'failed' ? '' : `<label style="display:inline-flex;gap:4px;align-items:center;cursor:pointer" title="When this session stops, the manager reads its last message and gives it the next instruction by itself (at most ${l.maxTurns} times)"><input type="checkbox" data-auto="${l.id}" ${l.auto ? 'checked' : ''}> autopilot ${l.auto ? `(${l.turns}/${l.maxTurns} turns)` : 'off'}</label>`}</div>`).join('')}</div>` : '');
   const waitedLong = mchat.busy && mchatBusySince && Date.now() - mchatBusySince > 20000;
   $('mchatNote').innerHTML = !mchat.managed ? 'Switch on a conversation on the right: the manager only knows about those.'
     : waitedLong && !mchat.macListening ? '⚠ No Mac is listening. On your Mac run <code>~/.agent-tracker/agent-cal.sh enable-manager</code> (and check that <code>claude</code> is installed there).'
@@ -1705,6 +1767,142 @@ $('dayPanel').addEventListener('click', (e) => {
   const ev = calEvents[+r.dataset.ev]; if (ev) showDetail(ev.title, +ev.start, +ev.end, ev.extendedProps);
 });
 
+
+/* ───────── reels: every session as a full-screen card, endless scroll ───────── */
+const VIEWS = ['timeline', 'calendar', 'inbox', 'manager', 'reels'];
+const VIEW_NAME = { timeline: 'Timeline', calendar: 'Calendar', inbox: 'Inbox', manager: 'Manager', reels: 'Reels' };
+const STATE_TXT = { waiting: 'Needs you', running: 'Running', idle: 'Idle', stale: 'Quiet', ended: 'Ended' };
+let reelKey = '', reelCopies = 0, reelOpen = '';
+const REEL_AGENTS = ['claude', 'cursor', 'codex'];
+const reelList = () => sessions.filter((x) => REEL_AGENTS.includes(x.agent));
+function reelInner(x, i, n) {
+  return `<div class="reel-top"><span class="reel-ag">${esc(LABEL[x.agent] || x.agent)}</span>
+      <span class="reel-st ${x.state}"><i></i>${STATE_TXT[x.state] || x.state}</span><span class="reel-n">${i + 1} / ${n}</span></div>
+    <div class="reel-body"><div class="reel-proj">${esc(x.project)}</div>
+      <h3 class="reel-task">${esc(x.task || 'No task yet')}</h3>
+      ${x.summary ? `<p class="reel-sum">${esc(x.summary)}</p>` : ''}</div>
+    <div class="reel-foot"><span>${ago(x.lastAt)}</span>${x.tokens ? `<span>${fmtTok(x.tokens)} tokens · ${fmtUsd(x.cost)}</span>` : ''}
+      <span>${esc((x.cwd || '').replace(/^\/Users\/[^/]+/, '~'))}</span><span class="reel-open">Open ↗</span></div>`;
+}
+const reelHtml = (x, i, n) => `<article class="reel" data-id="${esc(x.id)}" data-glyph="${esc(GLYPH[x.agent] || '•')}" style="--c:var(--${agentClass(x.agent)})">${reelInner(x, i, n)}</article>`;
+function renderReels() {
+  const box = $('reels'), list = reelList();
+  if (!list.length) { box.innerHTML = '<div class="reels-empty"><div><b>No sessions in the last two days</b><br>Claude Code, Cursor and Codex sessions show up here, one per screen.</div></div>'; reelKey = ''; return; }
+  const key = list.map((x) => x.id).join(',');
+  if (key === reelKey) {            // same sessions: refresh text in place so the scroll position stays put
+    const by = new Map(list.map((x, i) => [x.id, [x, i]]));
+    box.querySelectorAll('.reel').forEach((el) => { const [x, i] = by.get(el.dataset.id) || []; if (x) el.innerHTML = reelInner(x, i, list.length); });
+    return;
+  }
+  const keep = currentReel();
+  reelKey = key; reelCopies = 0; box.innerHTML = '';
+  appendReels(); fillReels();
+  if (keep) { const el = box.querySelector(`.reel[data-id="${CSS.escape(keep)}"]`); if (el) box.scrollTop = el.offsetTop; }
+}
+function appendReels() {         // endless: when you near the end, the list comes round again
+  const list = reelList(); if (!list.length || reelCopies >= 40) return;
+  $('reels').insertAdjacentHTML('beforeend', list.map((x, i) => reelHtml(x, i, list.length)).join(''));
+  reelCopies++;
+}
+function currentReel() {
+  const box = $('reels'), h = box.clientHeight || 1;
+  return box.children[Math.round(box.scrollTop / h)]?.dataset?.id || '';
+}
+function fillReels() {           // keep at least three screens below the one you are on
+  const box = $('reels'); let n = 0;
+  while (box.clientHeight && box.scrollHeight - box.scrollTop - box.clientHeight < box.clientHeight * 3 && reelCopies < 40 && n++ < 40) appendReels();
+}
+$('reels').addEventListener('scroll', fillReels, { passive: true });
+const reelStep = (d) => { const box = $('reels'); box.scrollBy({ top: d * box.clientHeight, behavior: 'smooth' }); };
+$('reelUp').onclick = () => reelStep(-1);
+$('reelDown').onclick = () => reelStep(1);
+$('reels').addEventListener('click', (e) => { if (reelMoved) return; const r = e.target.closest('.reel'); if (r) openReel(r.dataset.id); });
+
+async function openReel(id) {
+  const x = sessions.find((s) => s.id === id); if (!x) return;
+  reelOpen = id;
+  const sh = $('reelSheet');
+  sh.style.setProperty('--c', `var(--${agentClass(x.agent)})`);
+  const hasThread = inbox.threads?.some((t) => t.session === id);
+  $('rsHead').innerHTML = `<button class="btn" id="rsClose" aria-label="Back to reels">↓</button><b>${esc(LABEL[x.agent] || x.agent)} · ${esc(x.project)}</b>
+    ${hasThread ? '<button class="btn" id="rsReply">Reply in Inbox</button>' : ''}`;
+  $('rsBody').innerHTML = `<div class="bub agent"><b>${esc(x.task || 'No task yet')}</b>${x.summary ? `<br>${esc(x.summary)}` : ''}<span class="meta">${STATE_TXT[x.state] || x.state} · ${ago(x.lastAt)}</span></div><div class="sub">Loading the conversation…</div>`;
+  sh.classList.add('open'); sh.setAttribute('aria-hidden', 'false');
+  $('rsClose').onclick = closeReel;
+  if (hasThread) $('rsReply').onclick = () => { openSession = id; store.set('inboxSession', id); closeReel(); setView('inbox'); };
+  try {
+    const t = await api(`/api/inbox/thread?session=${encodeURIComponent(id)}&read=0`);
+    if (reelOpen !== id) return;
+    const msgs = t?.messages || [];
+    $('rsBody').innerHTML = msgs.length
+      ? msgs.map((m) => `<div class="bub ${m.role} ${m.role === 'agent' && m.question ? 'q' : ''}">${fmtMsg(m.text)}<span class="meta">${fmtTime(m.at)}</span></div>`).join('')
+      : $('rsBody').firstElementChild.outerHTML + '<div class="sub">No messages from this session yet. Its task and summary are above.</div>';
+    $('rsBody').scrollTop = $('rsBody').scrollHeight;
+  } catch (e) { if (e.message !== 'login' && reelOpen === id) $('rsBody').lastElementChild.textContent = "Couldn't load the conversation."; }
+}
+function closeReel() { reelOpen = ''; const sh = $('reelSheet'); sh.classList.remove('open'); sh.setAttribute('aria-hidden', 'true'); }
+
+/* ───────── swipe left / right between sections, like cards ───────── */
+let reelMoved = false;
+(function swipeSections() {
+  const main = $('main');
+  const tagL = document.createElement('div'), tagR = document.createElement('div');
+  tagL.className = 'swipe-tag l'; tagR.className = 'swipe-tag r';
+  document.body.append(tagL, tagR);
+  let sx = 0, sy = 0, dx = 0, on = false, locked = '';
+  const skip = (t) => t.closest('input, textarea, select, .tl, .cal-grid, .mchat-log, .ib-msgs, .reel-sheet, .codebox, table, [data-noswipe]');
+  const near = (d) => VIEWS[(VIEWS.indexOf(view) + d + VIEWS.length) % VIEWS.length];
+  main.addEventListener('touchstart', (e) => {
+    if (e.touches.length !== 1 || skip(e.target)) return;
+    on = true; locked = ''; dx = 0; reelMoved = false;
+    sx = e.touches[0].clientX; sy = e.touches[0].clientY;
+    tagL.textContent = '‹ ' + VIEW_NAME[near(-1)]; tagR.textContent = VIEW_NAME[near(1)] + ' ›';
+  }, { passive: true });
+  main.addEventListener('touchmove', (e) => {
+    if (!on) return;
+    const x = e.touches[0].clientX - sx, y = e.touches[0].clientY - sy;
+    if (!locked) { if (Math.abs(x) < 12 && Math.abs(y) < 12) return; locked = Math.abs(x) > Math.abs(y) * 1.3 ? 'x' : 'y'; }
+    if (locked !== 'x') return;
+    reelMoved = true; dx = x;
+    main.className = 'swiping';
+    main.style.transform = `translateX(${x}px) rotate(${x / 40}deg)`;
+    main.style.opacity = String(1 - Math.min(Math.abs(x) / 900, .35));
+    const p = Math.min(Math.abs(x) / 110, 1);
+    (x < 0 ? tagR : tagL).style.opacity = p; (x < 0 ? tagL : tagR).style.opacity = 0;
+  }, { passive: true });
+  const end = () => {
+    if (!on) return; on = false;
+    tagL.style.opacity = tagR.style.opacity = 0;
+    if (locked !== 'x') return;
+    setTimeout(() => { reelMoved = false; }, 50);
+    if (Math.abs(dx) < 90) { main.className = 'settle'; main.style.transform = ''; main.style.opacity = ''; return; }
+    swipeTo(dx < 0 ? 1 : -1);
+  };
+  main.addEventListener('touchend', end); main.addEventListener('touchcancel', end);
+  window.swipeTo = (d) => {
+    const w = window.innerWidth;
+    main.className = 'fling';
+    main.style.transform = `translateX(${d < 0 ? w : -w}px) rotate(${d < 0 ? 14 : -14}deg)`; main.style.opacity = '0';
+    setTimeout(() => {
+      setView(near(d));
+      main.className = 'swiping';
+      main.style.transform = `translateX(${d < 0 ? -w * .35 : w * .35}px)`; main.style.opacity = '0';
+      void main.offsetWidth;          // commit the start position so the slide-in animates
+      main.className = 'settle'; main.style.transform = ''; main.style.opacity = '';
+      setTimeout(() => { main.className = ''; }, 300);
+    }, 200);
+  };
+  document.addEventListener('keydown', (e) => {
+    if (e.metaKey || e.ctrlKey || e.altKey || e.target.closest('input, textarea, select, [contenteditable]')) return;
+    if (e.key === 'Escape' && reelOpen) return closeReel();
+    if (view === 'reels' && !reelOpen && (e.key === 'ArrowDown' || e.key === 'j')) { e.preventDefault(); return reelStep(1); }
+    if (view === 'reels' && !reelOpen && (e.key === 'ArrowUp' || e.key === 'k')) { e.preventDefault(); return reelStep(-1); }
+    if (view === 'reels' && !reelOpen && e.key === 'Enter') { const id = currentReel(); if (id) openReel(id); return; }
+    if (e.key === 'ArrowRight' && e.shiftKey) swipeTo(1);
+    if (e.key === 'ArrowLeft' && e.shiftKey) swipeTo(-1);
+  });
+})();
+
 /* ───────── view switching + data ───────── */
 function setView(v) {
   view = v; store.set('view', v);
@@ -1718,6 +1916,10 @@ function setView(v) {
   $('vInbox').setAttribute('aria-pressed', v === 'inbox');
   $('mgrCard').hidden = v !== 'manager';
   $('vManager').setAttribute('aria-pressed', v === 'manager');
+  $('reelsCard').hidden = v !== 'reels';
+  $('vReels').setAttribute('aria-pressed', v === 'reels');
+  $('stats').hidden = v === 'reels';
+  if (v !== 'reels') closeReel(); else renderReels();
   if (v === 'manager') loadManager();
   $('side').hidden = v !== 'calendar';
   if (v === 'calendar') { calSnap(); calRender(); calLoad(true); }
@@ -1727,6 +1929,7 @@ $('vTimeline').onclick = () => setView('timeline');
 $('vCalendar').onclick = () => setView('calendar');
 $('vInbox').onclick = () => setView('inbox');
 $('vManager').onclick = () => setView('manager');
+$('vReels').onclick = () => setView('reels');
 
 $('ranges').addEventListener('click', (e) => {
   const b = e.target.closest('button'); if (!b) return;
@@ -1766,7 +1969,7 @@ async function tick() {
     if (view === 'manager') await loadManager();
     if (sessions.length || events.length || today.length) everHadData = true;
     renderStats();
-    if (view === 'timeline') renderTimeline(); else if (view === 'calendar') calLoad();
+    if (view === 'timeline') renderTimeline(); else if (view === 'calendar') calLoad(); else if (view === 'reels') renderReels();
     await loadInbox();
     setConn(true);
   } catch (e) { if (e.message !== 'login') setConn(false); }
@@ -1786,7 +1989,7 @@ async function loadMe() {
 document.addEventListener('visibilitychange', () => { if (!document.hidden) tick(); });
 renderRanges();
 loadMe();
-setView(['calendar', 'inbox', 'manager'].includes(view) ? view : 'timeline');
+setView(['calendar', 'inbox', 'manager', 'reels'].includes(view) ? view : 'timeline');
 setInterval(tick, 5000);   // polling, not SSE: serverless hosting cannot hold a stream open
 watchApprovals();          // approvals use a held request instead (see above)
 </script>

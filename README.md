@@ -82,7 +82,7 @@ bin/agent-cal.sh setup             # install (backs up each config first)
 npm install
 npm start          # http://127.0.0.1:4577, data in ./data/pglite, no login
 npm run demo       # seed a sample day
-npm test           # 280 end-to-end checks plus 131 unit checks of the approval rules (server, hooks, usage, auth, multi-user, installer)
+npm test           # 316 end-to-end checks plus 143 unit checks of the approval rules (server, hooks, usage, auth, multi-user, installer)
 ```
 
 If `DATABASE_URL` is exported in your shell, `npm start` uses that database. Run `unset DATABASE_URL` first to stay local. The test suite unsets it for you.
@@ -118,6 +118,12 @@ What to know:
 - It resumes the session in the background. A terminal or desktop window already open on that session won't show the turn live, so reply when the agent is idle. Deliveries are logged in `~/.agent-tracker/deliveries.log`.
 - Cursor and Grok sessions can't be resumed from outside, so their threads are read-only. Set `AGENT_CAL_SEND_OUTPUT=0` in `~/.agent-tracker/config` to stop sending agent messages.
 - With several Macs on one account, enable replies on the one that runs the agents.
+
+## Reels: every session, one screen at a time
+
+The **Reels** tab shows each Claude Code, Cursor and Codex session from the last two days as a full-screen card, the ones that need you and the running ones first. Scroll (or ↑/↓, j/k) for the next; at the end the list comes round again. Tap a card (or press Enter) to open its conversation; **Reply in Inbox** takes you to the thread to answer it.
+
+On a phone, swipe left or right anywhere on the page to fling to the next or previous tab, like a card. On a keyboard, Shift+← / Shift+→ does the same.
 
 ## Approve from the dashboard
 
@@ -185,6 +191,24 @@ Then say in the chat, for example, "start a Claude in ~/MAIN/builder-skillss and
 - From a session's report the manager can only message that same session: one action, no approvals, no rules, no new sessions.
 - At most 8 automatic turns per session. Untick **autopilot** next to the session under "Sessions it started" to stop it; ticking it again gives it 8 fresh turns.
 - An instruction its window never picked up (say the window was closed) runs in the background after 3 minutes.
+
+**Goals.** A session the manager started has your request as its goal, and you can give any conversation it works on a goal in the chat ("run this one until the README section is written"). With a goal, the manager runs the whole session: it answers the session's permission requests itself (the safe rules directly, the unclear ones through the Claude judge, which is told the goal), gives it the next instruction whenever it stops, and keeps a journal of what it did. Only **extreme** requests wait for you: deleting, force-pushing, `sudo`, secrets, publishing, deploying, `ssh`, infrastructure changes, and any request your own "ask" rule covers. Ask "what happened?" in the chat and it explains from the journal, in order. When the goal is reached, or it needs a decision only you can make, it closes the goal and says so. Pause or resume it per session; there is a cap of 8 automatic turns per goal. (Managing goals from buttons on the page is not built yet: use the chat.)
+
+### Run sessions without a Terminal window: the ACP runner (optional)
+
+[ACP](https://agentclientprotocol.com) (the Agent Client Protocol) lets a program start Claude Code or Codex and talk to it directly: send a prompt, read what it did, answer each permission request. The ACP runner is a small Node program on your Mac that does this for sessions the manager starts:
+
+```bash
+~/.agent-tracker/agent-cal.sh enable-acp      # installs the adapters (npm) and a launchd job; disable-acp removes it
+```
+
+- A new session runs headless: no Terminal window. The manager's next instruction is simply the next prompt (no "wait in the Stop hook" step, so no 80 s limit), and a permission request is `session/request_permission`, which goes through the same rules, Claude judge and dashboard as before.
+- It uses the Claude / Codex login your Mac already has. No API key is read or stored.
+- **Codex too.** With the runner on, the manager can start Codex sessions (`"agent":"codex"`) and drive them the same way. Codex permission requests only appear for things outside its own sandbox.
+- It starts sessions only inside `AGENT_CAL_MANAGER_ROOTS` (checked by the runner itself) and refuses a permission request nobody answers within 30 minutes (`AGENT_CAL_ACP_APPROVE_WAIT`, seconds).
+- Hooks stay for what the runner does not own: sessions you start yourself in a terminal or editor. For runner-owned sessions the hooks and the Codex log sync stay silent, so nothing is reported twice.
+- If the runner is not running, the manager falls back to the Terminal window. The Manager page shows which one is on. A runner-owned session is closed after 90 idle minutes (`AGENT_CAL_ACP_IDLE_MIN`); if the runner restarts, the next instruction tries to reopen it.
+- Run `setup` again after updating so the installed script knows about ACP sessions (`curl -fsSL <your hub>/install.sh | bash -s -- setup ...`).
 
 The same rules sit behind **Approve ahead**, the banner and the popup, so a request answered by a rule reaches the agent in the same ~0.4 s as a click.
 
