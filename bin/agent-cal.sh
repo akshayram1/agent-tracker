@@ -67,6 +67,16 @@ JQ_REDUCE='
     message: (.message | txt(200)),
     prompt: (if $prompt == "1" then (.prompt | txt(100)) else "" end),
     ask: (if $prompt == "1" and $output == "1" then (.prompt | keep(4000)) else "" end),
+    need: (
+      (.tool_name // .toolName // "") as $t | (.tool_input // .toolInput // {}) as $in |
+      (.hook_event_name // .hookEventName // "" | ascii_downcase) as $h |
+      if $t == "AskUserQuestion" then
+        {kind: "question", questions: [($in.questions // [])[]? | {q: (.question | txt(400)), header: (.header | txt(40)), multi: (.multiSelect // false),
+          options: [(.options // [])[]? | {label: (.label | txt(100)), desc: (.description | txt(240))}][0:8]}][0:4]}
+      elif $t == "ExitPlanMode" then {kind: "plan", plan: ($in.plan | keep(2400))}
+      elif $h == "permissionrequest" then
+        {kind: "permission", detail: (($in.command // $in.file_path // $in.path // $in.url // $in.pattern // ($in | tojson)) | keep(1000))}
+      else null end),
     ts: (($now | tonumber) * 1000)
   }'
 
@@ -132,12 +142,15 @@ cmd_event() {
   # heartbeat hooks fire on every tool call: send at most one per 3s per session
   case "$lower" in
     pretooluse|posttooluse|beforeshellexecution|aftershellexecution|afterfileedit|beforereadfile)
+      # a question or plan the agent puts to you is not a heartbeat: it always goes through
+      case "$(printf '%s' "$payload" | jq -r '.tool')" in AskUserQuestion|ExitPlanMode) ;; *)
       mkdir -p "$HOME_DIR" 2>/dev/null
       local stamp="$HOME_DIR/.hb-$session" now last=0
       now="$(date +%s)"
       [ -f "$stamp" ] && last="$(cat "$stamp" 2>/dev/null || echo 0)"
       if [ $((now - last)) -lt 3 ]; then respond "$agent" "$lower"; exit 0; fi
-      printf '%s' "$now" >"$stamp" 2>/dev/null
+      printf '%s' "$now" >"$stamp" 2>/dev/null ;;
+      esac
       ;;
   esac
 

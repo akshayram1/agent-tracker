@@ -121,9 +121,15 @@ What to know:
 
 ## Reels: every session, one screen at a time
 
-The **Reels** tab shows each Claude Code, Cursor and Codex session from the last two days as a full-screen card, the ones that need you and the running ones first. Scroll (or ↑/↓, j/k) for the next; at the end the list comes round again. Tap a card (or press Enter) to open its conversation; **Reply in Inbox** takes you to the thread to answer it.
+The **Reels** tab shows each Claude Code, Cursor and Codex session from the last two days as a full-screen card, tagged **Needs attention**, **Ongoing** or **Idle** (ended sessions are left out). The chips at the top narrow the list to one kind, with a count for each; under All, the ones that need you come first. Scroll (or ↑/↓, j/k) for the next; at the end the list comes round again. Tap a card (or press Enter) to open its conversation.
 
-Swipe a card left or right (or press ← / →) to clear it from the list. Cleared cards come back when you reload the page.
+A card that needs attention shows what the agent wants:
+- **A permission prompt:** the tool and the full command. While the request is still waiting on the dashboard, Approve and Deny work right on the card.
+- **A multiple-choice question** (Claude's AskUserQuestion): each question with its options and their descriptions. You choose in the agent's own window; the dashboard cannot answer these.
+- **A plan to approve** (Claude's plan mode): the plan text. You approve it in the agent's window.
+- **A question it stopped on:** its last message. Numbered choices or a yes/no become buttons. A button opens the chat in the Inbox with that answer typed for you to check and send.
+
+Swipe a card left (or press ←) to open its chat in the Inbox. Swipe it right (or press →) to clear it from the list. Cleared cards come back when you reload the page.
 
 On a phone the tabs sit at the bottom of the screen, and the Inbox shows the list first, then one conversation full screen with a back button. The Inbox can be narrowed to one folder, and **Mark all read** clears every unread count.
 

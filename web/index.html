@@ -506,7 +506,7 @@
   /* ───────── reels: one full-height card per session, snap-scrolled ───────── */
   main[data-view="reels"] { grid-template-columns: minmax(0, 1fr); }
   #reelsCard { padding: 0; overflow: hidden; position: relative; }
-  .reels { height: calc(100dvh - 150px); min-height: 460px; overflow-y: auto; scroll-snap-type: y mandatory; overscroll-behavior: contain; scrollbar-width: none; }
+  .reels { height: calc(100dvh - 196px); min-height: 460px; overflow-y: auto; scroll-snap-type: y mandatory; overscroll-behavior: contain; scrollbar-width: none; }
   .reels::-webkit-scrollbar { display: none; }
   .reel { height: 100%; scroll-snap-align: start; scroll-snap-stop: always; position: relative; display: flex; flex-direction: column; justify-content: space-between;
     padding: 26px 26px 30px; color: var(--on-fill); background: var(--c); cursor: pointer; overflow: hidden; border-bottom: 1px solid rgba(0,0,0,.25); }
@@ -530,7 +530,34 @@
   .reel-swipe { font-family: var(--mono); font-size: 10px; text-transform: uppercase; opacity: .6; margin-top: 10px; }
   .reels-hint { position: absolute; right: 14px; top: 50%; transform: translateY(-50%); display: flex; flex-direction: column; gap: 6px; z-index: 3; }
   .reels-hint button { width: 34px; height: 34px; border-radius: 50%; border: 1px solid rgba(236,229,211,.6); background: rgba(27,26,23,.35); color: #ECE5D3; cursor: pointer; }
-  .reels-empty { height: calc(100dvh - 150px); min-height: 360px; display: grid; place-items: center; text-align: center; color: var(--muted); padding: 24px; }
+  .reels-empty { height: calc(100dvh - 196px); min-height: 360px; display: grid; place-items: center; text-align: center; color: var(--muted); padding: 24px; }
+  /* reels: filter by what each session needs, and what a waiting agent is asking */
+  .reel-bar { display: flex; gap: 6px; padding: 8px 10px; overflow-x: auto; scrollbar-width: none; border-bottom: 1px solid var(--line); height: 46px; box-sizing: border-box; }
+  .reel-bar::-webkit-scrollbar { display: none; }
+  .reel-bar button { flex: none; display: inline-flex; align-items: center; gap: 6px; border: 1px solid var(--line-2); background: transparent; color: var(--ink);
+    border-radius: 999px; padding: 5px 11px 4px; font: 12px var(--text); cursor: pointer; }
+  .reel-bar button[aria-pressed="true"] { background: var(--ink); color: var(--bg); border-color: var(--ink); }
+  .reel-bar button i { font: 400 11px/1 var(--mono); font-style: normal; opacity: .7; }
+  .reel-bar button.att:not([aria-pressed="true"]) i { color: var(--alert); opacity: 1; }
+  .reel.has-need .reel-task { -webkit-line-clamp: 2; font-size: clamp(22px, 3.4vw, 34px); }
+  .need { margin-top: 12px; padding: 12px 14px; border: 1px solid rgba(236,229,211,.4); border-radius: var(--r-m); background: rgba(20,19,17,.28); max-height: 46vh; overflow-y: auto; }
+  .need-k { font: 400 11px/1 var(--mono); text-transform: uppercase; letter-spacing: .04em; margin-bottom: 8px; opacity: .85; }
+  .need-q + .need-q { margin-top: 12px; padding-top: 12px; border-top: 1px solid rgba(236,229,211,.25); }
+  .need-q > b { display: block; font-size: 16px; line-height: 1.3; }
+  .need-h { display: inline-block; font: 400 10px/1 var(--mono); text-transform: uppercase; border: 1px solid currentColor; border-radius: var(--r-s); padding: 3px 5px 2px; margin-bottom: 6px; }
+  .need-opts { margin: 8px 0 0; padding: 0; list-style: none; counter-reset: opt; display: grid; gap: 6px; }
+  .need-opts li { counter-increment: opt; display: grid; grid-template-columns: 22px 1fr; gap: 2px 6px; padding: 7px 9px; border: 1px solid rgba(236,229,211,.35); border-radius: var(--r-s); }
+  .need-opts li::before { content: counter(opt); grid-row: span 2; font: 400 12px/1.4 var(--mono); opacity: .7; }
+  .need-opts li span { font-size: 13px; opacity: .8; }
+  .need-sub { font: 400 11px/1.4 var(--mono); opacity: .7; margin-top: 8px; }
+  .need-pre { margin: 0; white-space: pre-wrap; word-break: break-word; font: 12.5px/1.45 var(--mono); max-height: 30vh; overflow-y: auto; }
+  .need-txt { margin: 0; font-size: 15px; white-space: pre-wrap; display: -webkit-box; -webkit-line-clamp: 8; -webkit-box-orient: vertical; overflow: hidden; }
+  .need-chips { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 10px; }
+  .need-chip { border: 1px solid rgba(236,229,211,.6); background: transparent; color: inherit; border-radius: 999px; padding: 6px 12px 5px; font: 13px var(--text); cursor: pointer; text-align: left; }
+  .need-act { display: flex; gap: 8px; margin-top: 10px; flex-wrap: wrap; }
+  .need-act .btn { color: var(--on-fill); border-color: rgba(236,229,211,.6); background: transparent; }
+  .need-act .btn.ok { background: var(--on-fill); color: #1B1A17; border-color: var(--on-fill); }
+  .reel .gone-tag.to-inbox { right: auto; left: 22px; transform: rotate(-8deg); }
   /* opened reel: the session's conversation */
   .reel-sheet { position: absolute; inset: 0; z-index: 5; display: flex; flex-direction: column; background: var(--bg); transform: translateY(100%); transition: transform .28s cubic-bezier(.2,.8,.2,1); }
   .reel-sheet.open { transform: none; }
@@ -556,7 +583,7 @@
   @keyframes typing { 30% { opacity: 1; } }
   @media (prefers-reduced-motion: reduce) { .typing i { animation: none; opacity: .7; } }
   @media (max-width: 860px) {
-    .reels, .reels-empty { height: calc(100dvh - 118px); }
+    .reels, .reels-empty { height: calc(100dvh - 164px); }
     .reel { padding: 20px 18px 24px; }
     .reels-hint { display: none; }
   }
@@ -579,7 +606,7 @@
     .stat .v { font-size: 22px; margin-top: 8px; } .stat .s { font-size: 12px; margin-top: 5px; }
     main { padding: 0 10px 10px; }
     main[data-view="inbox"], main[data-view="manager"], main[data-view="reels"] { padding-top: 10px; }
-    .reels, .reels-empty { height: calc(100dvh - 62px - 56px - 20px - env(safe-area-inset-bottom)); min-height: 380px; }
+    .reels, .reels-empty { height: calc(100dvh - 62px - 56px - 20px - 46px - env(safe-area-inset-bottom)); min-height: 380px; }
     .tl-bar { gap: 6px; } .tl-bar #ranges { width: 100%; display: flex; } .tl-bar #ranges button { flex: 1; }
     .tl-bar .when { width: 100%; }
     /* inbox: the list, then one conversation full screen with a back button */
@@ -683,6 +710,7 @@
   </section>
 
   <section class="card" id="reelsCard" hidden>
+    <div class="reel-bar" id="reelBar" role="toolbar" aria-label="Show sessions"></div>
     <div class="reels" id="reels" tabindex="0" aria-label="Sessions, one per screen. Scroll for the next."></div>
     <div class="reels-hint"><button id="reelUp" aria-label="Previous session">↑</button><button id="reelDown" aria-label="Next session">↓</button></div>
     <div class="reel-sheet" id="reelSheet" aria-hidden="true">
@@ -946,6 +974,7 @@ document.addEventListener('visibilitychange', () => { if (!document.hidden) apAc
 function applyApprovals(r) {
   apVersion = r.version; pendingApprovals = r.list;
   renderBanner(); renderApprovals();
+  if (view === 'reels') renderReels();
 }
 async function watchApprovals() {
   for (;;) {
@@ -1456,7 +1485,7 @@ async function loadThread(markRead = true) {
 async function loadInbox() {
   inbox = await api('/api/inbox'); updateBadge();
   if (view !== 'inbox') return;
-  if (!openSession || !inbox.threads.some((t) => t.session === openSession)) {
+  if (!openSession || !(inbox.threads.some((t) => t.session === openSession) || sessions.some((x) => x.id === openSession))) {
     openSession = inbox.threads[0]?.session || ''; store.set('inboxSession', openSession);
   }
   renderInboxList(); await loadThread(true);
@@ -1868,26 +1897,81 @@ const STATE_TXT = { waiting: 'Needs you', running: 'Running', idle: 'Idle', stal
 let reelKey = '', reelCopies = 0, reelOpen = '';
 const REEL_AGENTS = ['claude', 'cursor', 'codex'];
 const reelGone = new Set();       // cleared with a swipe; only until you reload the page
-const reelList = () => sessions.filter((x) => REEL_AGENTS.includes(x.agent) && !reelGone.has(x.id));
+// three kinds of session: one waiting on you (a prompt, a question, a plan, or a question it stopped on), one working, one resting
+const reelCat = (x) => x.state === 'waiting' || x.need?.kind === 'reply' ? 'attention' : x.state === 'running' ? 'ongoing' : ['idle', 'stale'].includes(x.state) ? 'idle' : '';
+const CAT_TXT = { attention: 'Needs attention', ongoing: 'Ongoing', idle: 'Idle' };
+const CAT_ORDER = { attention: 0, ongoing: 1, idle: 2 };
+let reelFilter = store.get('reelFilter', 'all');
+const reelPool = () => sessions.filter((x) => REEL_AGENTS.includes(x.agent) && !reelGone.has(x.id) && reelCat(x));
+const reelList = () => reelPool().filter((x) => reelFilter === 'all' || reelCat(x) === reelFilter)
+  .map((x, i) => [x, i]).sort((a, b) => CAT_ORDER[reelCat(a[0])] - CAT_ORDER[reelCat(b[0])] || a[1] - b[1]).map(([x]) => x);
+function renderReelBar() {
+  const pool = reelPool(), n = (c) => pool.filter((x) => reelCat(x) === c).length;
+  $('reelBar').innerHTML = [['all', 'All', pool.length], ['attention', CAT_TXT.attention, n('attention')], ['ongoing', CAT_TXT.ongoing, n('ongoing')], ['idle', CAT_TXT.idle, n('idle')]]
+    .map(([k, t, c]) => `<button data-rf="${k}" class="${k === 'attention' && c ? 'att' : ''}" aria-pressed="${reelFilter === k}">${t}<i>${c}</i></button>`).join('');
+}
+$('reelBar').addEventListener('click', (e) => {
+  const b = e.target.closest('[data-rf]'); if (!b) return;
+  reelFilter = b.dataset.rf; store.set('reelFilter', reelFilter); reelKey = ''; renderReels(); $('reels').scrollTop = 0;
+});
+
+/* the numbered choices (or a yes/no) at the end of a question an agent stopped on, as one-tap answers */
+function choicesOf(text) {
+  const tail = String(text || '').slice(-1500), out = [];
+  for (const line of tail.split('\n')) {
+    const m = /^\s*(?:[-*•]\s*)?(?:\*\*)?\(?([0-9]{1,2}|[A-Ea-e])[.):\]]\s*(?:\*\*)?\s*(.{2,140})$/.exec(line);
+    if (m) out.push(`${m[1]}. ${m[2].replace(/\*\*/g, '').replace(/`/g, '').trim()}`.slice(0, 90));
+  }
+  if (out.length >= 2) return out.slice(-6);
+  return /\b(should i|shall i|do you want|want me to|would you like|proceed|go ahead|okay to|ok to|confirm)\b[^?]*\?\s*$/i.test(tail.trim()) ? ['Yes', 'No'] : [];
+}
+function needHtml(x) {
+  const n = x.need; if (!n) return '';
+  const ap = pendingApprovals.find((a) => a.session === x.id);
+  if (n.kind === 'question') return `<div class="need"><div class="need-k">Asks you</div>${(n.questions || []).map((q) => `<div class="need-q">
+      ${q.header ? `<span class="need-h">${esc(q.header)}</span>` : ''}<b>${esc(q.q)}</b>${q.multi ? '<div class="need-sub">Pick one or more</div>' : ''}
+      <ol class="need-opts">${(q.options || []).map((o) => `<li><b>${esc(o.label)}</b>${o.desc ? `<span>${esc(o.desc)}</span>` : ''}</li>`).join('')}</ol></div>`).join('')}
+    <div class="need-sub">Choose in the agent's window on your Mac.</div></div>`;
+  if (n.kind === 'plan') return `<div class="need"><div class="need-k">Wants you to approve its plan</div><pre class="need-pre">${esc(n.plan)}</pre>
+    <div class="need-sub">Approve or change it in the agent's window.</div></div>`;
+  if (n.kind === 'permission') {
+    const detail = n.detail || ap?.detail || '';
+    return `<div class="need"><div class="need-k">Wants permission${n.tool || ap?.tool ? ` · ${esc(n.tool || ap.tool)}` : ''}</div>
+      ${detail ? `<pre class="need-pre">${esc(detail)}</pre>` : n.message ? `<p class="need-txt">${esc(n.message)}</p>` : ''}
+      ${ap ? `<div class="need-act"><button class="btn ok" data-ap="${ap.id}" data-d="allow" data-risk="${ap.risk || ''}">Approve</button><button class="btn" data-ap="${ap.id}" data-d="deny">Deny</button></div>`
+           : `<div class="need-sub">Answer it in the agent's window.</div>`}</div>`;
+  }
+  if (n.kind === 'reply') {
+    const opts = choicesOf(n.text);
+    return `<div class="need"><div class="need-k">Asked you</div><p class="need-txt">${esc(n.text.slice(-700))}</p>
+      ${opts.length ? `<div class="need-chips">${opts.map((o) => `<button class="need-chip" data-pick="${esc(o)}">${esc(o)}</button>`).join('')}</div>` : ''}
+      <div class="need-act"><button class="btn" data-pick="">Answer in Inbox</button></div></div>`;
+  }
+  return '';
+}
 function reelInner(x, i, n) {
+  const cat = reelCat(x), need = needHtml(x);
   return `<div class="reel-top"><span class="reel-ag">${esc(LABEL[x.agent] || x.agent)}</span>
-      <span class="reel-st ${x.state}"><i></i>${STATE_TXT[x.state] || x.state}</span><span class="reel-n">${i + 1} / ${n}</span></div>
+      <span class="reel-st ${cat === 'attention' ? 'waiting' : x.state}"><i></i>${CAT_TXT[cat] || STATE_TXT[x.state] || x.state}</span><span class="reel-n">${i + 1} / ${n}</span></div>
     <div class="reel-body"><div class="reel-proj">${esc(x.project)}</div>
       <h3 class="reel-task">${esc(x.task || 'No task yet')}</h3>
-      ${x.summary ? `<p class="reel-sum">${esc(x.summary)}</p>` : ''}</div>
+      ${need || (x.summary ? `<p class="reel-sum">${esc(x.summary)}</p>` : '')}</div>
     <div class="reel-foot"><span>${ago(x.lastAt)}</span>${x.tokens ? `<span>${fmtTok(x.tokens)} tokens · ${fmtUsd(x.cost)}</span>` : ''}
-      <span>${esc((x.cwd || '').replace(/^\/Users\/[^/]+/, '~'))}</span><span class="reel-open">Open ↗</span></div><div class="reel-swipe">Swipe sideways to clear</div>`;
+      <span>${esc((x.cwd || '').replace(/^\/Users\/[^/]+/, '~'))}</span><span class="reel-open">Open ↗</span></div><div class="reel-swipe">← Swipe to chat in Inbox · Swipe → to clear</div>`;
 }
-const reelHtml = (x, i, n) => `<article class="reel" data-id="${esc(x.id)}" data-glyph="${esc(GLYPH[x.agent] || '•')}" style="--c:var(--${agentClass(x.agent)})"><span class="gone-tag">Clear</span>${reelInner(x, i, n)}</article>`;
+const reelHtml = (x, i, n) => `<article class="reel${x.need ? ' has-need' : ''}" data-id="${esc(x.id)}" data-glyph="${esc(GLYPH[x.agent] || '•')}" style="--c:var(--${agentClass(x.agent)})"><span class="gone-tag">Clear</span>${reelInner(x, i, n)}</article>`;
 function renderReels() {
   const box = $('reels'), list = reelList();
-  if (!list.length) { box.innerHTML = reelGone.size
+  renderReelBar();
+  if (!list.length) { box.innerHTML = reelFilter !== 'all' && reelPool().length
+    ? `<div class="reels-empty"><div><b>Nothing ${reelFilter === 'attention' ? 'needs your attention' : reelFilter === 'ongoing' ? 'is working' : 'is idle'} right now</b><br>Pick All to see every session.</div></div>`
+    : reelGone.size
     ? '<div class="reels-empty"><div><b>All cleared</b><br>Reload the page to see them again.</div></div>'
     : '<div class="reels-empty"><div><b>No sessions in the last two days</b><br>Claude Code, Cursor and Codex sessions show up here, one per screen.</div></div>'; reelKey = ''; return; }
   const key = list.map((x) => x.id).join(',');
   if (key === reelKey) {            // same sessions: refresh text in place so the scroll position stays put
     const by = new Map(list.map((x, i) => [x.id, [x, i]]));
-    box.querySelectorAll('.reel').forEach((el) => { const [x, i] = by.get(el.dataset.id) || []; if (x) el.innerHTML = '<span class="gone-tag">Clear</span>' + reelInner(x, i, list.length); });
+    box.querySelectorAll('.reel').forEach((el) => { const [x, i] = by.get(el.dataset.id) || []; if (x) { el.classList.toggle('has-need', Boolean(x.need)); el.innerHTML = '<span class="gone-tag">Clear</span>' + reelInner(x, i, list.length); } });
     return;
   }
   const keep = currentReel();
@@ -1912,20 +1996,43 @@ $('reels').addEventListener('scroll', fillReels, { passive: true });
 const reelStep = (d) => { const box = $('reels'); box.scrollBy({ top: d * box.clientHeight, behavior: 'smooth' }); };
 $('reelUp').onclick = () => reelStep(-1);
 $('reelDown').onclick = () => reelStep(1);
-$('reels').addEventListener('click', (e) => { if (reelMoved) return; const r = e.target.closest('.reel'); if (r) openReel(r.dataset.id); });
+$('reels').addEventListener('click', async (e) => {
+  if (reelMoved) return;
+  const r = e.target.closest('.reel'); if (!r) return;
+  const pick = e.target.closest('[data-pick]');
+  if (pick) return openInInbox(r.dataset.id, pick.dataset.pick);
+  const b = e.target.closest('[data-ap]');
+  if (b) {
+    if (b.dataset.risk === 'danger' && b.dataset.d === 'allow' && !confirm('This request was flagged as risky. Approve it anyway?')) return;
+    const id = Number(b.dataset.ap), decision = b.dataset.d;
+    pendingApprovals = pendingApprovals.filter((a) => a.id !== id); renderBanner(); renderReels();
+    toast(decision === 'allow' ? 'Approved' : 'Denied');
+    try { await api('/api/approvals/decide', { method: 'POST', body: { id, decision } }); }
+    catch (err) { if (err.message !== 'login') toast(err.message); apVersion = ''; }
+    return;
+  }
+  if (e.target.closest('.need')) return;      // reading or scrolling the request: don't open the sheet
+  openReel(r.dataset.id);
+});
+/* the session's chat in the Inbox, optionally with an answer already typed for you to check and send */
+function openInInbox(id, text = '') {
+  closeReel(); openSession = id; store.set('inboxSession', id);
+  setView('inbox');
+  $('inboxCard').querySelector('.inbox').classList.add('open');
+  if (text) { $('ibText').value = text; $('ibText').dispatchEvent(new Event('input')); }
+}
 
 async function openReel(id) {
   const x = sessions.find((s) => s.id === id); if (!x) return;
   reelOpen = id;
   const sh = $('reelSheet');
   sh.style.setProperty('--c', `var(--${agentClass(x.agent)})`);
-  const hasThread = inbox.threads?.some((t) => t.session === id);
   $('rsHead').innerHTML = `<button class="btn" id="rsClose" aria-label="Back to reels">↓</button><b>${esc(LABEL[x.agent] || x.agent)} · ${esc(x.project)}</b>
-    ${hasThread ? '<button class="btn" id="rsReply">Reply in Inbox</button>' : ''}`;
+    <button class="btn" id="rsReply">Open in Inbox</button>`;
   $('rsBody').innerHTML = `<div class="bub agent"><b>${esc(x.task || 'No task yet')}</b>${x.summary ? `<br>${esc(x.summary)}` : ''}<span class="meta">${STATE_TXT[x.state] || x.state} · ${ago(x.lastAt)}</span></div><div class="sub">Loading the conversation…</div>`;
   sh.classList.add('open'); sh.setAttribute('aria-hidden', 'false');
   $('rsClose').onclick = closeReel;
-  if (hasThread) $('rsReply').onclick = () => { openSession = id; store.set('inboxSession', id); closeReel(); setView('inbox'); };
+  $('rsReply').onclick = () => openInInbox(id);
   try {
     const t = await api(`/api/inbox/thread?session=${encodeURIComponent(id)}&read=0`);
     if (reelOpen !== id) return;
@@ -1938,8 +2045,13 @@ async function openReel(id) {
 }
 function closeReel() { reelOpen = ''; const sh = $('reelSheet'); sh.classList.remove('open'); sh.setAttribute('aria-hidden', 'true'); }
 
-/* ───────── swipe a reel left or right to clear it (back on reload) ───────── */
+/* ───────── swipe a reel left to chat with it in the Inbox, right to clear it (back on reload) ───────── */
 let reelMoved = false;
+function reelToInbox(el) {
+  el.className = 'reel fly';
+  el.style.transform = `translateX(${-window.innerWidth * 1.2}px) rotate(-18deg)`; el.style.opacity = '0';
+  setTimeout(() => { el.className = 'reel'; el.style.transform = ''; el.style.opacity = ''; openInInbox(el.dataset.id); }, 230);
+}
 function clearReel(el, dir) {
   const id = el.dataset.id, box = $('reels');
   reelGone.add(id);
@@ -1972,13 +2084,15 @@ function clearReel(el, dir) {
     reelMoved = true; dx = x;
     el.className = 'reel drag';
     el.style.transform = `translateX(${x}px) rotate(${x / 22}deg)`;
-    const tag = el.querySelector('.gone-tag'); if (tag) tag.style.opacity = Math.min(Math.abs(x) / 100, 1);
+    const tag = el.querySelector('.gone-tag');
+    if (tag) { tag.style.opacity = Math.min(Math.abs(x) / 100, 1); tag.textContent = x < 0 ? 'Inbox' : 'Clear'; tag.classList.toggle('to-inbox', x < 0); }
   }, { passive: false });
   const end = () => {
     if (!on) return; on = false;
     if (locked !== 'x') return;
     setTimeout(() => { reelMoved = false; }, 60);
-    if (Math.abs(dx) > 90) return clearReel(el, dx < 0 ? -1 : 1);
+    if (dx < -90) return reelToInbox(el);
+    if (dx > 90) return clearReel(el, 1);
     el.className = 'reel back'; el.style.transform = '';
     const tag = el.querySelector('.gone-tag'); if (tag) tag.style.opacity = 0;
   };
@@ -1992,7 +2106,7 @@ function clearReel(el, dir) {
     if (e.key === 'Enter') { const id = currentReel(); if (id) openReel(id); return; }
     if (e.key === 'ArrowLeft' || e.key === 'ArrowRight' || e.key === 'x') {
       const r = $('reels').children[Math.round($('reels').scrollTop / ($('reels').clientHeight || 1))];
-      if (r?.classList.contains('reel')) clearReel(r, e.key === 'ArrowRight' ? 1 : -1);
+      if (r?.classList.contains('reel')) { if (e.key === 'ArrowLeft') reelToInbox(r); else clearReel(r, 1); }
     }
   });
 })();

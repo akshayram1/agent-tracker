@@ -55,6 +55,30 @@ check "secrets redacted"             "! echo '$raw' | grep -q -e SECRET123 -e sk
 cal="$(curl -s -u x:pw "localhost:$PORT/api/calendar?start=$(date -u -v-1d +%FT%TZ)&end=$(date -u -v+1d +%FT%TZ)")"
 check "calendar has turn + approval" "echo '$cal' | jq -e 'map(.extendedProps.kind) | (index(\"turn\") != null) and (index(\"approval\") != null)' >/dev/null"
 
+echo "what a waiting agent asks (reels)"
+need() { curl -s -u x:pw localhost:$PORT/api/sessions | jq -c --arg id "$1" '.[] | select(.id == $id) | {state, need}'; }
+check "a permission prompt carries the full command" "need owner:claude:s | jq -e '.need.kind == \"permission\" and .need.tool == \"Bash\" and .need.detail == \"rm -rf build\"' >/dev/null"
+jq -cn '{hook_event_name:"PreToolUse",session_id:"nq",cwd:"/w/nq",tool_name:"AskUserQuestion",tool_input:{questions:[{question:"Which database?",header:"DB",multiSelect:false,options:[{label:"Postgres",description:"solid token=SECRET999"},{label:"SQLite",description:"simple"}]}]}}' | "$A" event claude
+sleep 1
+check "a multiple-choice question makes the session wait" "need owner:claude:nq | jq -e '.state == \"waiting\"' >/dev/null"
+check "its question, header and options reach the hub" "need owner:claude:nq | jq -e '.need.kind == \"question\" and .need.questions[0].q == \"Which database?\" and .need.questions[0].header == \"DB\" and ([.need.questions[0].options[].label] == [\"Postgres\",\"SQLite\"])' >/dev/null"
+check "secrets in the options are redacted" "! need owner:claude:nq | grep -q SECRET999"
+jq -cn '{hook_event_name:"Notification",session_id:"nq",cwd:"/w/nq",message:"Claude needs your permission to use AskUserQuestion"}' | "$A" event claude
+sleep 1
+check "a later notification keeps the question" "need owner:claude:nq | jq -e '.need.kind == \"question\"' >/dev/null"
+jq -cn '{hook_event_name:"PostToolUse",session_id:"nq",cwd:"/w/nq",tool_name:"AskUserQuestion"}' | "$A" event claude
+sleep 1
+check "once answered, the question is gone" "need owner:claude:nq | jq -e '.state == \"running\" and .need == null' >/dev/null"
+jq -cn '{hook_event_name:"PreToolUse",session_id:"np",cwd:"/w/np",tool_name:"ExitPlanMode",tool_input:{plan:"1. add the table\n2. write the test"}}' | "$A" event claude
+sleep 1
+check "a plan to approve shows its text" "need owner:claude:np | jq -e '.state == \"waiting\" and .need.kind == \"plan\" and (.need.plan | contains(\"write the test\"))' >/dev/null"
+jq -cn '{hook_event_name:"Stop",session_id:"ns",cwd:"/w/ns",last_assistant_message:"I found two ways:\n1. Patch it\n2. Rewrite it\nWhich one should I do?"}' | "$A" event claude
+sleep 1
+check "a question it stopped on needs your attention" "need owner:claude:ns | jq -e '.state == \"idle\" and .need.kind == \"reply\" and (.need.text | contains(\"Which one\"))' >/dev/null"
+curl -s -o /dev/null -X POST localhost:$PORT/events -H 'authorization: Bearer tok' -H 'content-type: application/json' \
+  -d "{\"agent\":\"codex\",\"hook\":\"PermissionRequest\",\"session\":\"nc\",\"cwd\":\"/w/nc\",\"tool\":\"exec\",\"detail\":\"npm publish\",\"ts\":$(($(date +%s)*1000))}"
+check "an agent without details still shows its tool and command" "need owner:codex:nc | jq -e '.need.kind == \"permission\" and .need.tool == \"exec\" and .need.detail == \"npm publish\"' >/dev/null"
+
 echo "auth"
 code() { curl -s -o /dev/null -w '%{http_code}' "$@"; }
 check "ingest without token -> 401"  "[ \$(code -X POST localhost:$PORT/events -d '{}') = 401 ]"

@@ -15,6 +15,22 @@ const AGENTS = new Set(['claude', 'cursor', 'codex', 'grok']);
 export const REPLY_PREFIX = '[Reply from your Agent Tracker inbox] ';
 const clip = (s, n) => String(s ?? '').replace(/\s+/g, ' ').trim().slice(0, n);
 const parseList = (j) => { try { const v = JSON.parse(j || '[]'); return Array.isArray(v) ? v : []; } catch { return []; } };
+/** What a waiting agent asks for, cleaned to a small fixed shape (the hook already redacted and clipped it). */
+export function cleanNeed(n, p = {}) {
+  const t = (v, k) => String(v ?? '').slice(0, k);
+  if (n && typeof n === 'object' && n.kind === 'question' && Array.isArray(n.questions)) {
+    const questions = n.questions.slice(0, 4).map((q) => ({
+      q: t(q?.q, 400), header: t(q?.header, 40), multi: Boolean(q?.multi),
+      options: (Array.isArray(q?.options) ? q.options : []).slice(0, 8).map((o) => ({ label: t(o?.label, 100), desc: t(o?.desc, 240) })).filter((o) => o.label),
+    })).filter((q) => q.q || q.options.length);
+    if (questions.length) return { kind: 'question', questions };
+  }
+  if (n && typeof n === 'object' && n.kind === 'plan' && n.plan) return { kind: 'plan', plan: t(n.plan, 2400) };
+  const detail = t((n && typeof n === 'object' && n.detail) || p.detail, 1000).trim();
+  const tool = t(p.tool, 40).trim(), message = t(p.message, 240).trim();
+  if (!detail && !tool && !message) return null;
+  return { kind: 'permission', tool, detail, message };
+}
 const parseObj = (j) => { try { const v = JSON.parse(j || '{}'); return v && typeof v === 'object' ? v : {}; } catch { return {}; } };
 
 /** An agent that stopped on a question is waiting for you: look at its last few lines. */
@@ -50,7 +66,13 @@ export class Tracker {
          VALUES ($1, $2, $3, '', 'idle', '', $4, $4, $5) ON CONFLICT (id) DO NOTHING`,
         [id, agent, clip(p.cwd, 300), ts, uid]);
       const [s] = await q('SELECT * FROM sessions WHERE id = $1 FOR UPDATE', [id]);
-      let { cwd, prompt, state, summary, ended_at: endedAt } = s;
+      let { cwd, prompt, state, summary, ended_at: endedAt, need } = s;
+      // a permission request, question or plan: keep the richest copy (Notification follows PermissionRequest with less);
+      // anything else the agent does means it moved on
+      if (ev.event === 'needs_approval') {
+        const n = cleanNeed(p.need, p);
+        if (p.need || !need) need = n ? JSON.stringify(n) : need;
+      } else need = null;
       if (p.cwd) cwd = clip(p.cwd, 300);
 
       let [turn] = await q(
@@ -154,9 +176,9 @@ export class Tracker {
           break;
       }
       await q(
-        `UPDATE sessions SET cwd = $1, prompt = $2, state = $3, summary = $4, last_at = $5, ended_at = $6
+        `UPDATE sessions SET cwd = $1, prompt = $2, state = $3, summary = $4, last_at = $5, ended_at = $6, need = $8
           WHERE id = $7`,
-        [cwd, prompt, state, summary, ts, endedAt ?? null, id]);
+        [cwd, prompt, state, summary, ts, endedAt ?? null, id, need ?? null]);
     });
     return id;
   }
@@ -238,15 +260,26 @@ export class Tracker {
   async sessions(uid, now = Date.now(), sinceMs = 48 * 3600 * 1000) {
     const rank = { waiting: 0, running: 1, idle: 2, stale: 3, ended: 4 };
     const rows = await this.db.query(
-      `SELECT s.*, (SELECT title FROM turns t WHERE t.session_id = s.id ORDER BY t.id DESC LIMIT 1) AS turn_title
-         FROM sessions s WHERE s.user_id = $2 AND s.last_at >= $1 ORDER BY s.last_at DESC`, [now - sinceMs, uid]);
+      `SELECT s.*, (SELECT title FROM turns t WHERE t.session_id = s.id ORDER BY t.id DESC LIMIT 1) AS turn_title,
+              li.role AS last_role, li.question AS last_question, li.text AS last_text
+         FROM sessions s
+         LEFT JOIN LATERAL (SELECT role, question, text FROM inbox i WHERE i.user_id = s.user_id AND i.session_id = s.id
+                             ORDER BY i.at DESC, i.id DESC LIMIT 1) li ON true
+        WHERE s.user_id = $2 AND s.last_at >= $1 ORDER BY s.last_at DESC`, [now - sinceMs, uid]);
     return rows
-      .map((s) => ({
-        id: s.id, agent: s.agent, cwd: s.cwd, project: basename(s.cwd || '') || 'unknown',
-        state: this.displayState(s, now), task: s.turn_title || s.prompt || '',
-        summary: s.summary || '', startedAt: s.started_at, lastAt: s.last_at,
-        tokens: s.tokens || 0, cost: s.cost || 0,
-      }))
+      .map((s) => {
+        const state = this.displayState(s, now);
+        // what it wants from you: the live prompt it is blocked on, or the question it stopped on and you have not answered
+        let need = state === 'waiting' ? parseObj(s.need) : null;
+        if (need && !need.kind) need = null;
+        if (!need && ['idle', 'stale'].includes(state) && s.last_role === 'agent' && s.last_question) need = { kind: 'reply', text: String(s.last_text || '').slice(-1500) };
+        return {
+          id: s.id, agent: s.agent, cwd: s.cwd, project: basename(s.cwd || '') || 'unknown',
+          state, task: s.turn_title || s.prompt || '',
+          summary: s.summary || '', startedAt: s.started_at, lastAt: s.last_at,
+          tokens: s.tokens || 0, cost: s.cost || 0, need,
+        };
+      })
       .sort((a, b) => rank[a.state] - rank[b.state] || b.lastAt - a.lastAt);
   }
 

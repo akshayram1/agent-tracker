@@ -34,6 +34,10 @@ export function normalize(p) {
   }
   if (hook === 'afteragentresponse') return { event: 'reply', text: '' };   // Cursor: the reply text, as it is written
   if (hook === 'subagentstop') return null;
+  // a question or a plan the agent puts to you blocks it as surely as a permission prompt
+  if (hook === 'pretooluse' && (tool === 'AskUserQuestion' || tool === 'ExitPlanMode')) {
+    return { event: 'needs_approval', text: tool === 'AskUserQuestion' ? 'Asks you a question' : 'Wants you to approve its plan' };
+  }
   if (WORKING.has(hook)) return { event: 'working', text: action };
   return { event: 'working', text: action || message };
 }
