@@ -123,7 +123,9 @@ What to know:
 
 The **Reels** tab shows each Claude Code, Cursor and Codex session from the last two days as a full-screen card, the ones that need you and the running ones first. Scroll (or ↑/↓, j/k) for the next; at the end the list comes round again. Tap a card (or press Enter) to open its conversation; **Reply in Inbox** takes you to the thread to answer it.
 
-On a phone, swipe left or right anywhere on the page to fling to the next or previous tab, like a card. On a keyboard, Shift+← / Shift+→ does the same.
+Swipe a card left or right (or press ← / →) to clear it from the list. Cleared cards come back when you reload the page.
+
+On a phone the tabs sit at the bottom of the screen, and the Inbox shows the list first, then one conversation full screen with a back button. The Inbox can be narrowed to one folder, and **Mark all read** clears every unread count.
 
 ## Approve from the dashboard
 

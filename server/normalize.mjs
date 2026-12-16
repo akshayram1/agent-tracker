@@ -32,6 +32,7 @@ export function normalize(p) {
       ? { event: 'needs_approval', text: message }
       : { event: 'idle', text: message };
   }
+  if (hook === 'afteragentresponse') return { event: 'reply', text: '' };   // Cursor: the reply text, as it is written
   if (hook === 'subagentstop') return null;
   if (WORKING.has(hook)) return { event: 'working', text: action };
   return { event: 'working', text: action || message };

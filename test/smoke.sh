@@ -183,6 +183,10 @@ TH="$(curl -s -u x:pw "localhost:$PORT/api/inbox/thread?session=owner:claude:ib1
 check "thread keeps newlines in the agent message" "echo '$TH' | jq -e '.messages[0].text | contains(\"\\n\")' >/dev/null"
 check "secrets are redacted in agent messages"    "! echo '$TH' | grep -q SECRET777"
 check "opening a thread marks it read"            "curl -s -u x:pw localhost:$PORT/api/inbox | jq -e '.threads[] | select(.session==\"owner:claude:ib1\") | .unread == 0' >/dev/null"
+echo '{"hook_event_name":"beforeSubmitPrompt","conversation_id":"cr1","prompt":"how many tickets?","workspace_roots":["/w/cur"]}' | "$A" event cursor >/dev/null
+echo '{"hook_event_name":"afterAgentResponse","conversation_id":"cr1","text":"There are 7 open tickets.","workspace_roots":["/w/cur"]}' | "$A" event cursor >/dev/null; sleep 1.5
+check "Cursor's reply (afterAgentResponse) lands in the inbox" "curl -s -u x:pw 'localhost:$PORT/api/inbox/thread?session=owner:cursor:cr1&read=0' | jq -e 'any(.messages[]; .role == \"agent\" and .text == \"There are 7 open tickets.\")' >/dev/null"
+check "mark all read clears every unread count"  "curl -s -u x:pw -X POST localhost:$PORT/api/inbox/read-all -H 'content-type: application/json' -d '{}' | jq -e '.marked >= 0' >/dev/null && curl -s -u x:pw localhost:$PORT/api/inbox | jq -e '.unread == 0 and all(.threads[]; .unread == 0)' >/dev/null"
 check "empty reply is rejected"                   "[ \$(curl -s -o /dev/null -w '%{http_code}' -u x:pw -X POST localhost:$PORT/api/inbox/reply -H 'content-type: application/json' -d '{\"session\":\"owner:claude:ib1\",\"text\":\"  \"}') = 400 ]"
 check "reply to a Cursor session is rejected"     "[ \$(curl -s -o /dev/null -w '%{http_code}' -u x:pw -X POST localhost:$PORT/api/inbox/reply -H 'content-type: application/json' -d '{\"session\":\"owner:cursor:c\",\"text\":\"hi\"}') = 400 ]"
 check "reply without json content type -> 415"    "[ \$(curl -s -o /dev/null -w '%{http_code}' -u x:pw -X POST localhost:$PORT/api/inbox/reply -d 'x=1') = 415 ]"
@@ -700,6 +704,7 @@ check "the instruction is passed as written, marked as from the manager" "grep -
 check "the hub hears the window opened"                     "cget >/dev/null; curl -s -u x:pw localhost:$PORT/api/manager/chat | jq -e '.launches[0].status == \"started\"' >/dev/null"
 echo '{"hook_event_name":"UserPromptSubmit","session_id":"ln1","cwd":"/w/sub","prompt":"Run git submodule update"}' | AGENT_CAL_LAUNCH_ID=$LID "$A" event claude; sleep 1.5
 check "its first hook hands the new session to the manager" "curl -s -u x:pw localhost:$PORT/api/manager/sessions | jq -e 'map(select(.id == \"owner:claude:ln1\"))[0].managed == true' >/dev/null"
+check "the new session shows up in the Inbox with the manager's instruction" "curl -s -u x:pw 'localhost:$PORT/api/inbox/thread?session=owner:claude:ln1&read=0' | jq -e 'any(.messages[]; .role == \"user\" and (.text | contains(\"Run git submodule update\")))' >/dev/null"
 echo '{"hook_event_name":"UserPromptSubmit","session_id":"ln2","cwd":"/w/x","prompt":"x"}' | AGENT_CAL_LAUNCH_ID=$LID "$A" event claude; sleep 1.5
 check "a launch hands over one session only"                "curl -s -u x:pw localhost:$PORT/api/manager/sessions | jq -e 'map(select(.id == \"owner:claude:ln2\"))[0].managed == false' >/dev/null"
 # the Mac checks the folder itself, whatever the hub was told
@@ -831,7 +836,7 @@ printf '%s\n' "$ACP_OUT" | sed 's/^/  /'
 check "the ACP runner end-to-end test passes"                  "[ $ACP_RC = 0 ]"
 check "the hub serves the runner for enable-acp"               "curl -s localhost:$PORT/acp-runner.mjs | grep -q 'session/request_permission\|requestPermission'"
 check "hooks stay silent in a session the runner drives"       "echo '{\"hook_event_name\":\"UserPromptSubmit\",\"session_id\":\"acp-silent\",\"cwd\":\"/w/x\",\"prompt\":\"hi\"}' | AGENT_CAL_ACP=1 '$A' event claude; ! curl -s -u x:pw localhost:$PORT/api/sessions | jq -e 'map(select(.id | endswith(\":acp-silent\"))) | length > 0' >/dev/null"
-check "the same hook still reports for a normal session"       "echo '{\"hook_event_name\":\"UserPromptSubmit\",\"session_id\":\"not-acp\",\"cwd\":\"/w/x\",\"prompt\":\"hi\"}' | '$A' event claude; curl -s -u x:pw localhost:$PORT/api/sessions | jq -e 'map(select(.id | endswith(\":not-acp\"))) | length > 0' >/dev/null"
+check "the same hook still reports for a normal session"       "echo '{\"hook_event_name\":\"UserPromptSubmit\",\"session_id\":\"not-acp\",\"cwd\":\"/w/x\",\"prompt\":\"hi\"}' | '$A' event claude; sleep 1.5; curl -s -u x:pw localhost:$PORT/api/sessions | jq -e 'map(select(.id | endswith(\":not-acp\"))) | length > 0' >/dev/null"
 check "the manager prompt lets it start Codex through ACP"     "grep -q 'acpRunner' '$A' && grep -q 'enable-acp' '$A'"
 
 echo "multi-user"

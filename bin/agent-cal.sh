@@ -26,7 +26,7 @@ GROK_FILE="${AGENT_CAL_GROK_FILE:-${GROK_HOME:-$HOME/.grok}/hooks/agent-tracker.
 CLAUDE_EVENTS="SessionStart UserPromptSubmit PreToolUse Notification PermissionRequest Stop SessionEnd"
 CODEX_EVENTS="SessionStart UserPromptSubmit PreToolUse PermissionRequest Stop SessionEnd"
 GROK_EVENTS="SessionStart UserPromptSubmit PreToolUse Notification Stop SessionEnd"
-CURSOR_EVENTS="beforeSubmitPrompt beforeShellExecution afterFileEdit stop"
+CURSOR_EVENTS="beforeSubmitPrompt beforeShellExecution afterFileEdit afterAgentResponse stop"
 
 
 # Load ~/.agent-tracker/config, but let a value set in the environment win over the file
@@ -153,6 +153,11 @@ cmd_event() {
   if [ "$agent:$lower" = claude:stop ] && [ "${AGENT_CAL_SEND_OUTPUT:-1}" = 1 ]; then
     final="$(printf '%s' "$input" | jq -r "$JQ_DEFS (.last_assistant_message // \"\") | keep(4000)" 2>/dev/null)"
     [ -n "$final" ] || { [ -f "$transcript" ] && final="$(last_claude_text "$transcript")"; }
+  fi
+  # Cursor hands over each reply as it is written (afterAgentResponse); its stop hook carries no text
+  if [ "$agent:$lower" = cursor:afteragentresponse ] && [ "${AGENT_CAL_SEND_OUTPUT:-1}" = 1 ]; then
+    final="$(printf '%s' "$input" | jq -r "$JQ_DEFS (.text // \"\") | keep(4000)" 2>/dev/null)"
+    [ -n "$final" ] || exit 0
   fi
 
   # send in the background so the agent never waits on the network

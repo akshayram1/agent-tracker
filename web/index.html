@@ -2,7 +2,7 @@
 <html lang="en">
 <head>
 <meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <title>Agent Tracker</title>
 <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='7' fill='%231B1A17'/%3E%3Cg fill='%23ECE5D3'%3E%3Crect x='6' y='7' width='11' height='4'/%3E%3Crect x='10' y='14' width='14' height='4'/%3E%3Crect x='8' y='21' width='7' height='4'/%3E%3C/g%3E%3Crect x='19' y='20' width='6' height='6' fill='%23C4352D'/%3E%3C/svg%3E">
 <link rel="preconnect" href="https://fonts.googleapis.com">
@@ -527,6 +527,7 @@
   .reel-sum { margin: 0; font-size: 16px; opacity: .92; display: -webkit-box; -webkit-line-clamp: 4; -webkit-box-orient: vertical; overflow: hidden; }
   .reel-foot { display: flex; gap: 8px 18px; flex-wrap: wrap; align-items: center; font-family: var(--mono); font-size: 11px; opacity: .85; }
   .reel-open { margin-left: auto; border: 1px solid currentColor; border-radius: 999px; padding: 6px 12px 5px; text-transform: uppercase; opacity: 1; }
+  .reel-swipe { font-family: var(--mono); font-size: 10px; text-transform: uppercase; opacity: .6; margin-top: 10px; }
   .reels-hint { position: absolute; right: 14px; top: 50%; transform: translateY(-50%); display: flex; flex-direction: column; gap: 6px; z-index: 3; }
   .reels-hint button { width: 34px; height: 34px; border-radius: 50%; border: 1px solid rgba(236,229,211,.6); background: rgba(27,26,23,.35); color: #ECE5D3; cursor: pointer; }
   .reels-empty { height: calc(100dvh - 150px); min-height: 360px; display: grid; place-items: center; text-align: center; color: var(--muted); padding: 24px; }
@@ -537,21 +538,64 @@
   .reel-sheet .rs-head b { font: 400 20px/1.1 var(--display); flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .reel-sheet .rs-head .btn { color: var(--on-fill); border-color: rgba(236,229,211,.6); background: transparent; }
   .reel-sheet .rs-body { flex: 1; overflow-y: auto; padding: 16px 18px; display: flex; flex-direction: column; gap: 10px; }
-  /* sections swipe like cards */
-  main.swiping { transition: none; }
-  main.fling { transition: transform .22s ease-in, opacity .22s ease-in; }
-  main.settle { transition: transform .26s cubic-bezier(.2,.8,.2,1), opacity .26s; }
-  .swipe-tag { position: fixed; top: 50%; z-index: 30; transform: translateY(-50%); font: 400 13px/1 var(--mono); text-transform: uppercase; padding: 8px 12px 7px; border: 2px solid var(--ink);
-    border-radius: var(--r-m); background: var(--bg); opacity: 0; pointer-events: none; }
-  .swipe-tag.l { left: 14px; } .swipe-tag.r { right: 14px; }
+  /* swipe a reel sideways to clear it, like a card */
+  .reel.drag { transition: none; }
+  .reel.fly { transition: transform .25s ease-in, opacity .25s ease-in; }
+  .reel.back { transition: transform .25s cubic-bezier(.2,.8,.2,1); }
+  .reel .gone-tag { position: absolute; top: 22px; right: 22px; z-index: 2; font: 400 13px/1 var(--mono); text-transform: uppercase; padding: 8px 12px 7px;
+    border: 2px solid currentColor; border-radius: var(--r-m); opacity: 0; transform: rotate(8deg); pointer-events: none; }
+  .ib-top { display: flex; align-items: center; gap: 8px; padding: 10px 14px; border-bottom: 1px solid var(--line); position: sticky; top: 0; background: var(--panel); z-index: 1; }
+  .ib-top select { flex: 1; min-width: 0; padding: 6px 8px; border: 1px solid var(--line-2); border-radius: var(--r-s); background: var(--bg); color: var(--ink); font: 13px var(--text); }
+  .ib-top b { flex: 1; font: 400 11px/1 var(--mono); text-transform: uppercase; color: var(--muted); }
+  .ib-top .btn { padding: 5px 9px 4px; font-size: 12px; }
+  .ib-back { display: none; }
   @media (max-width: 860px) {
     .reels, .reels-empty { height: calc(100dvh - 118px); }
     .reel { padding: 20px 18px 24px; }
     .reels-hint { display: none; }
-    header .seg { order: 5; width: 100%; overflow-x: auto; scrollbar-width: none; }
-    header .seg button { flex: 1; }
   }
   @media (prefers-reduced-motion: reduce) { .reel-st i { animation: none !important; } .reel-sheet { transition: none; } }
+  /* ───────── phone layout: app-style bottom tabs, one thing per screen ───────── */
+  @media (max-width: 860px) {
+    body { padding-bottom: calc(62px + env(safe-area-inset-bottom)); }
+    header { flex-wrap: nowrap; gap: 10px; padding: 10px 14px calc(10px) max(14px, env(safe-area-inset-left)); }
+    h1 { font-size: 20px; }
+    #connectBtn { display: none; }
+    header > .seg { position: fixed; left: 0; right: 0; bottom: 0; z-index: 40; display: grid; grid-template-columns: repeat(5, 1fr); gap: 2px;
+      border: 0; border-top: 1px solid var(--line); border-radius: 0; background: var(--bg); padding: 6px 6px calc(6px + env(safe-area-inset-bottom)); }
+    header > .seg button { position: relative; padding: 12px 2px 11px; font-size: 10px; text-align: center; }
+    header > .seg .badge-n { position: absolute; top: 1px; right: 4px; margin: 0; min-width: 15px; height: 15px; font-size: 9px; }
+    body:not([data-view="timeline"]) .stats { display: none; }
+    .stats { display: flex; overflow-x: auto; scroll-snap-type: x mandatory; scrollbar-width: none; margin: 12px 14px 10px; }
+    .stats::-webkit-scrollbar { display: none; }
+    .stat { flex: 0 0 46%; scroll-snap-align: start; border-left: 1px solid var(--line) !important; border-top: 0 !important; padding: 11px 12px; }
+    .stat:first-child { border-left: 0 !important; }
+    .stat .v { font-size: 22px; margin-top: 8px; } .stat .s { font-size: 12px; margin-top: 5px; }
+    main { padding: 0 10px 10px; }
+    main[data-view="inbox"], main[data-view="manager"], main[data-view="reels"] { padding-top: 10px; }
+    .reels, .reels-empty { height: calc(100dvh - 62px - 56px - 20px - env(safe-area-inset-bottom)); min-height: 380px; }
+    .tl-bar { gap: 6px; } .tl-bar #ranges { width: 100%; display: flex; } .tl-bar #ranges button { flex: 1; }
+    .tl-bar .when { width: 100%; }
+    /* inbox: the list, then one conversation full screen with a back button */
+    .inbox { height: calc(100dvh - 62px - 56px - 20px - env(safe-area-inset-bottom)); min-height: 380px; grid-template-columns: 1fr; }
+    .ib-list { max-height: none; border: 0; }
+    .ib-chat { display: none; }
+    .inbox.open .ib-list { display: none; }
+    .inbox.open .ib-chat { display: flex; }
+    .ib-back { display: inline-flex; padding: 4px 10px 3px; }
+    .ib-head { padding: 8px 10px; min-height: 0; } .ib-head b { font-size: 14px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    .ib-item { padding: 13px 14px; }
+    .ib-msgs { max-height: none; min-height: 0; padding: 12px; }
+    .bub { max-width: 92%; }
+    .ib-compose { flex-direction: column; align-items: stretch; gap: 8px; padding: 8px; }
+    .ib-compose textarea { font-size: 16px; min-height: 42px; }
+    .ib-btns { flex-direction: row; } .ib-btns .btn { flex: 1; padding: 10px 6px; }
+    .ib-hint { display: none; }
+    /* manager: chat first, controls under it */
+    .agent-bar { flex-wrap: wrap; gap: 8px; }
+    .mchat-form textarea { font-size: 16px; }
+    #detail { bottom: calc(72px + env(safe-area-inset-bottom)); }
+  }
 </style>
 </head>
 <body>
@@ -1262,6 +1306,7 @@ $('userRows').addEventListener('click', async (e) => {
 
 /* ───────── inbox ───────── */
 let inbox = { unread: 0, threads: [] };
+let ibFolder = store.get('inboxFolder', 'all');   // inbox filtered to one folder
 let openSession = store.get('inboxSession', '');
 let thread = null;
 const fmtMsg = (t) => String(t).split(/```/).map((p, i) =>
@@ -1308,7 +1353,14 @@ function alertsLabel() {
 function renderInboxList() {
   const box = $('ibList');
   if (!inbox.threads.length) { box.innerHTML = ''; return; }
-  box.innerHTML = inbox.threads.map((t) => `
+  const unread = inbox.threads.reduce((n, t) => n + (t.unread || 0), 0);
+  const folders = new Map();
+  for (const t of inbox.threads) { const f = folders.get(t.project) || { n: 0, u: 0 }; f.n++; f.u += t.unread || 0; folders.set(t.project, f); }
+  if (ibFolder !== 'all' && !folders.has(ibFolder)) ibFolder = 'all';
+  const shown = ibFolder === 'all' ? inbox.threads : inbox.threads.filter((t) => t.project === ibFolder);
+  const opts = [...folders].sort((a, b) => a[0].localeCompare(b[0]))
+    .map(([f, c]) => `<option value="${esc(f)}" ${f === ibFolder ? 'selected' : ''}>${esc(f)} (${c.n}${c.u ? ` · ${c.u} new` : ''})</option>`).join('');
+  box.innerHTML = `<div class="ib-top"><select id="ibFolder" aria-label="Folder"><option value="all">All folders (${inbox.threads.length}${unread ? ` · ${unread} new` : ''})</option>${opts}</select><button class="btn" id="ibReadAll" ${unread ? '' : 'disabled'}>Mark all read</button></div>` + shown.map((t) => `
     <button class="ib-item ${t.session === openSession ? 'on' : ''} ${t.unread ? 'unread' : ''}" data-s="${esc(t.session)}">
       <div class="top"><span class="ag" style="background:var(--${agentClass(t.agent)})"></span>
         <span class="nm">${esc(LABEL[t.agent] || t.agent)} · ${esc(t.project)}</span>
@@ -1348,7 +1400,7 @@ function renderThread() {
     $('ibText').disabled = $('ibLive').disabled = $('ibBg').disabled = true; $('ibHint').textContent = ''; return;
   }
   const near = box.scrollHeight - box.scrollTop - box.clientHeight < 80;
-  $('ibHead').innerHTML = `<span class="ag" style="background:var(--${agentClass(t.agent)})"></span><b>${esc(LABEL[t.agent] || t.agent)} · ${esc(t.project)}</b>`;
+  $('ibHead').innerHTML = `<button class="btn ib-back" id="ibBack" aria-label="Back to conversations">‹</button><span class="ag" style="background:var(--${agentClass(t.agent)})"></span><b>${esc(LABEL[t.agent] || t.agent)} · ${esc(t.project)}</b>`;
   box.innerHTML = t.messages.map((m) => `
     <div class="bub ${m.role} ${m.role === 'agent' && m.question ? 'q' : ''}">${fmtMsg(m.text)}${m.role === 'user' ? statusLine(m) : `<span class="meta">${fmtTime(m.at)}${m.question ? ' · waiting for your answer' : ''}</span>`}</div>`).join('');
   if (near || box.dataset.s !== t.session) box.scrollTop = box.scrollHeight;
@@ -1379,8 +1431,19 @@ async function loadInbox() {
   if (view === 'inbox') { inbox = await api('/api/inbox'); updateBadge(); renderInboxList(); }
 }
 
+$('ibList').addEventListener('change', (e) => {
+  if (e.target.id !== 'ibFolder') return;
+  ibFolder = e.target.value; store.set('inboxFolder', ibFolder); renderInboxList();
+});
+$('ibHead').addEventListener('click', (e) => { if (e.target.closest('#ibBack')) $('inboxCard').querySelector('.inbox').classList.remove('open'); });
 $('ibList').addEventListener('click', async (e) => {
+  if (e.target.closest('#ibReadAll')) {
+    try { const r = await api('/api/inbox/read-all', { method: 'POST' }); toast(r.marked ? `Marked ${r.marked} as read` : 'Nothing unread'); }
+    catch (err) { if (err.message !== 'login') toast(err.message); }
+    inbox = await api('/api/inbox'); updateBadge(); renderInboxList(); return;
+  }
   const b = e.target.closest('[data-s]'); if (!b) return;
+  $('inboxCard').querySelector('.inbox').classList.add('open');
   openSession = b.dataset.s; store.set('inboxSession', openSession);
   renderInboxList(); await loadThread(true);
   inbox = await api('/api/inbox'); updateBadge(); renderInboxList();
@@ -1507,7 +1570,7 @@ function renderChat() {
       ${l.agent && l.agent !== 'claude' ? `<span class="chip dim">${esc(l.agent)}</span> ` : ''}<code>${esc(l.folder)}</code> <span>${esc(l.prompt.slice(0, 90))}</span>${l.status === 'failed' && l.note ? ` <span>· ${esc(l.note)}</span>` : ''} <span>· ${fmtTime(l.at)}</span>
       ${l.status === 'failed' ? '' : `<label style="display:inline-flex;gap:4px;align-items:center;cursor:pointer" title="When this session stops, the manager reads its last message and gives it the next instruction by itself (at most ${l.maxTurns} times)"><input type="checkbox" data-auto="${l.id}" ${l.auto ? 'checked' : ''}> autopilot ${l.auto ? `(${l.turns}/${l.maxTurns} turns)` : 'off'}</label>`}</div>`).join('')}</div>` : '');
   const waitedLong = mchat.busy && mchatBusySince && Date.now() - mchatBusySince > 20000;
-  $('mchatNote').innerHTML = !mchat.managed ? 'Switch on a conversation on the right: the manager only knows about those.'
+  $('mchatNote').innerHTML = !mchat.managed ? 'Switch on a conversation under Working on: the manager only knows about those.'
     : waitedLong && !mchat.macListening ? '⚠ No Mac is listening. On your Mac run <code>~/.agent-tracker/agent-cal.sh enable-manager</code> (and check that <code>claude</code> is installed there).'
     : !mchat.macListening ? 'Needs your Mac: run <code>~/.agent-tracker/agent-cal.sh enable-manager</code> once.' : 'Answers take about 10 to 30 seconds.';
   const stEl = $('mgrState'); stEl.className = 'chip ' + (mchat.busy ? 'wait' : mchat.macListening ? 'ok' : 'dim');
@@ -1769,12 +1832,11 @@ $('dayPanel').addEventListener('click', (e) => {
 
 
 /* ───────── reels: every session as a full-screen card, endless scroll ───────── */
-const VIEWS = ['timeline', 'calendar', 'inbox', 'manager', 'reels'];
-const VIEW_NAME = { timeline: 'Timeline', calendar: 'Calendar', inbox: 'Inbox', manager: 'Manager', reels: 'Reels' };
 const STATE_TXT = { waiting: 'Needs you', running: 'Running', idle: 'Idle', stale: 'Quiet', ended: 'Ended' };
 let reelKey = '', reelCopies = 0, reelOpen = '';
 const REEL_AGENTS = ['claude', 'cursor', 'codex'];
-const reelList = () => sessions.filter((x) => REEL_AGENTS.includes(x.agent));
+const reelGone = new Set();       // cleared with a swipe; only until you reload the page
+const reelList = () => sessions.filter((x) => REEL_AGENTS.includes(x.agent) && !reelGone.has(x.id));
 function reelInner(x, i, n) {
   return `<div class="reel-top"><span class="reel-ag">${esc(LABEL[x.agent] || x.agent)}</span>
       <span class="reel-st ${x.state}"><i></i>${STATE_TXT[x.state] || x.state}</span><span class="reel-n">${i + 1} / ${n}</span></div>
@@ -1782,16 +1844,18 @@ function reelInner(x, i, n) {
       <h3 class="reel-task">${esc(x.task || 'No task yet')}</h3>
       ${x.summary ? `<p class="reel-sum">${esc(x.summary)}</p>` : ''}</div>
     <div class="reel-foot"><span>${ago(x.lastAt)}</span>${x.tokens ? `<span>${fmtTok(x.tokens)} tokens · ${fmtUsd(x.cost)}</span>` : ''}
-      <span>${esc((x.cwd || '').replace(/^\/Users\/[^/]+/, '~'))}</span><span class="reel-open">Open ↗</span></div>`;
+      <span>${esc((x.cwd || '').replace(/^\/Users\/[^/]+/, '~'))}</span><span class="reel-open">Open ↗</span></div><div class="reel-swipe">Swipe sideways to clear</div>`;
 }
-const reelHtml = (x, i, n) => `<article class="reel" data-id="${esc(x.id)}" data-glyph="${esc(GLYPH[x.agent] || '•')}" style="--c:var(--${agentClass(x.agent)})">${reelInner(x, i, n)}</article>`;
+const reelHtml = (x, i, n) => `<article class="reel" data-id="${esc(x.id)}" data-glyph="${esc(GLYPH[x.agent] || '•')}" style="--c:var(--${agentClass(x.agent)})"><span class="gone-tag">Clear</span>${reelInner(x, i, n)}</article>`;
 function renderReels() {
   const box = $('reels'), list = reelList();
-  if (!list.length) { box.innerHTML = '<div class="reels-empty"><div><b>No sessions in the last two days</b><br>Claude Code, Cursor and Codex sessions show up here, one per screen.</div></div>'; reelKey = ''; return; }
+  if (!list.length) { box.innerHTML = reelGone.size
+    ? '<div class="reels-empty"><div><b>All cleared</b><br>Reload the page to see them again.</div></div>'
+    : '<div class="reels-empty"><div><b>No sessions in the last two days</b><br>Claude Code, Cursor and Codex sessions show up here, one per screen.</div></div>'; reelKey = ''; return; }
   const key = list.map((x) => x.id).join(',');
   if (key === reelKey) {            // same sessions: refresh text in place so the scroll position stays put
     const by = new Map(list.map((x, i) => [x.id, [x, i]]));
-    box.querySelectorAll('.reel').forEach((el) => { const [x, i] = by.get(el.dataset.id) || []; if (x) el.innerHTML = reelInner(x, i, list.length); });
+    box.querySelectorAll('.reel').forEach((el) => { const [x, i] = by.get(el.dataset.id) || []; if (x) el.innerHTML = '<span class="gone-tag">Clear</span>' + reelInner(x, i, list.length); });
     return;
   }
   const keep = currentReel();
@@ -1842,64 +1906,62 @@ async function openReel(id) {
 }
 function closeReel() { reelOpen = ''; const sh = $('reelSheet'); sh.classList.remove('open'); sh.setAttribute('aria-hidden', 'true'); }
 
-/* ───────── swipe left / right between sections, like cards ───────── */
+/* ───────── swipe a reel left or right to clear it (back on reload) ───────── */
 let reelMoved = false;
-(function swipeSections() {
-  const main = $('main');
-  const tagL = document.createElement('div'), tagR = document.createElement('div');
-  tagL.className = 'swipe-tag l'; tagR.className = 'swipe-tag r';
-  document.body.append(tagL, tagR);
-  let sx = 0, sy = 0, dx = 0, on = false, locked = '';
-  const skip = (t) => t.closest('input, textarea, select, .tl, .cal-grid, .mchat-log, .ib-msgs, .reel-sheet, .codebox, table, [data-noswipe]');
-  const near = (d) => VIEWS[(VIEWS.indexOf(view) + d + VIEWS.length) % VIEWS.length];
-  main.addEventListener('touchstart', (e) => {
-    if (e.touches.length !== 1 || skip(e.target)) return;
+function clearReel(el, dir) {
+  const id = el.dataset.id, box = $('reels');
+  reelGone.add(id);
+  el.className = 'reel fly';
+  el.style.transform = `translateX(${dir * window.innerWidth * 1.2}px) rotate(${dir * 18}deg)`; el.style.opacity = '0';
+  setTimeout(() => {
+    const next = el.nextElementSibling;
+    box.querySelectorAll(`.reel[data-id="${CSS.escape(id)}"]`).forEach((r) => r.remove());
+    if (!reelList().length) return renderReels();
+    reelKey = reelList().map((x) => x.id).join(',');
+    if (next && next.isConnected) box.scrollTop = next.offsetTop;
+    fillReels(); renderReels();
+  }, 230);
+}
+(function swipeReels() {
+  const box = $('reels');
+  let sx = 0, sy = 0, dx = 0, on = false, locked = '', el = null;
+  box.addEventListener('touchstart', (e) => {
+    if (e.touches.length !== 1) return;
+    el = e.target.closest('.reel'); if (!el) return;
     on = true; locked = ''; dx = 0; reelMoved = false;
     sx = e.touches[0].clientX; sy = e.touches[0].clientY;
-    tagL.textContent = '‹ ' + VIEW_NAME[near(-1)]; tagR.textContent = VIEW_NAME[near(1)] + ' ›';
   }, { passive: true });
-  main.addEventListener('touchmove', (e) => {
+  box.addEventListener('touchmove', (e) => {
     if (!on) return;
     const x = e.touches[0].clientX - sx, y = e.touches[0].clientY - sy;
-    if (!locked) { if (Math.abs(x) < 12 && Math.abs(y) < 12) return; locked = Math.abs(x) > Math.abs(y) * 1.3 ? 'x' : 'y'; }
+    if (!locked) { if (Math.abs(x) < 10 && Math.abs(y) < 10) return; locked = Math.abs(x) > Math.abs(y) * 1.2 ? 'x' : 'y'; }
     if (locked !== 'x') return;
+    if (e.cancelable) e.preventDefault();
     reelMoved = true; dx = x;
-    main.className = 'swiping';
-    main.style.transform = `translateX(${x}px) rotate(${x / 40}deg)`;
-    main.style.opacity = String(1 - Math.min(Math.abs(x) / 900, .35));
-    const p = Math.min(Math.abs(x) / 110, 1);
-    (x < 0 ? tagR : tagL).style.opacity = p; (x < 0 ? tagL : tagR).style.opacity = 0;
-  }, { passive: true });
+    el.className = 'reel drag';
+    el.style.transform = `translateX(${x}px) rotate(${x / 22}deg)`;
+    const tag = el.querySelector('.gone-tag'); if (tag) tag.style.opacity = Math.min(Math.abs(x) / 100, 1);
+  }, { passive: false });
   const end = () => {
     if (!on) return; on = false;
-    tagL.style.opacity = tagR.style.opacity = 0;
     if (locked !== 'x') return;
-    setTimeout(() => { reelMoved = false; }, 50);
-    if (Math.abs(dx) < 90) { main.className = 'settle'; main.style.transform = ''; main.style.opacity = ''; return; }
-    swipeTo(dx < 0 ? 1 : -1);
+    setTimeout(() => { reelMoved = false; }, 60);
+    if (Math.abs(dx) > 90) return clearReel(el, dx < 0 ? -1 : 1);
+    el.className = 'reel back'; el.style.transform = '';
+    const tag = el.querySelector('.gone-tag'); if (tag) tag.style.opacity = 0;
   };
-  main.addEventListener('touchend', end); main.addEventListener('touchcancel', end);
-  window.swipeTo = (d) => {
-    const w = window.innerWidth;
-    main.className = 'fling';
-    main.style.transform = `translateX(${d < 0 ? w : -w}px) rotate(${d < 0 ? 14 : -14}deg)`; main.style.opacity = '0';
-    setTimeout(() => {
-      setView(near(d));
-      main.className = 'swiping';
-      main.style.transform = `translateX(${d < 0 ? -w * .35 : w * .35}px)`; main.style.opacity = '0';
-      void main.offsetWidth;          // commit the start position so the slide-in animates
-      main.className = 'settle'; main.style.transform = ''; main.style.opacity = '';
-      setTimeout(() => { main.className = ''; }, 300);
-    }, 200);
-  };
+  box.addEventListener('touchend', end); box.addEventListener('touchcancel', end);
   document.addEventListener('keydown', (e) => {
     if (e.metaKey || e.ctrlKey || e.altKey || e.target.closest('input, textarea, select, [contenteditable]')) return;
     if (e.key === 'Escape' && reelOpen) return closeReel();
-    if (view === 'reels' && !reelOpen && (e.key === 'ArrowDown' || e.key === 'j')) { e.preventDefault(); return reelStep(1); }
-    if (view === 'reels' && !reelOpen && (e.key === 'ArrowUp' || e.key === 'k')) { e.preventDefault(); return reelStep(-1); }
-    if (view === 'reels' && !reelOpen && e.key === 'Enter') { const id = currentReel(); if (id) openReel(id); return; }
-    if (e.key === 'ArrowRight' && e.shiftKey) swipeTo(1);
-    if (e.key === 'ArrowLeft' && e.shiftKey) swipeTo(-1);
+    if (view !== 'reels' || reelOpen) return;
+    if (e.key === 'ArrowDown' || e.key === 'j') { e.preventDefault(); return reelStep(1); }
+    if (e.key === 'ArrowUp' || e.key === 'k') { e.preventDefault(); return reelStep(-1); }
+    if (e.key === 'Enter') { const id = currentReel(); if (id) openReel(id); return; }
+    if (e.key === 'ArrowLeft' || e.key === 'ArrowRight' || e.key === 'x') {
+      const r = $('reels').children[Math.round($('reels').scrollTop / ($('reels').clientHeight || 1))];
+      if (r?.classList.contains('reel')) clearReel(r, e.key === 'ArrowRight' ? 1 : -1);
+    }
   });
 })();
 
@@ -1907,12 +1969,13 @@ let reelMoved = false;
 function setView(v) {
   view = v; store.set('view', v);
   $('detail').hidden = true;
-  $('main').dataset.view = v;
+  $('main').dataset.view = v; document.body.dataset.view = v;
   $('vTimeline').setAttribute('aria-pressed', v === 'timeline');
   $('vCalendar').setAttribute('aria-pressed', v === 'calendar');
   $('tlCard').hidden = v !== 'timeline';
   $('calCard').hidden = v !== 'calendar';
   $('inboxCard').hidden = v !== 'inbox';
+  if (v !== 'inbox') $('inboxCard').querySelector('.inbox').classList.remove('open');
   $('vInbox').setAttribute('aria-pressed', v === 'inbox');
   $('mgrCard').hidden = v !== 'manager';
   $('vManager').setAttribute('aria-pressed', v === 'manager');

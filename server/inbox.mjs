@@ -39,6 +39,11 @@ export class Inbox {
     return { unread: out.reduce((n, t) => n + t.unread, 0), threads: out };
   }
 
+  async readAll(uid) {
+    const r = await this.db.query("UPDATE inbox SET read = true WHERE user_id = $1 AND role = 'agent' AND NOT read RETURNING id", [uid]);
+    return { marked: r.length };
+  }
+
   async thread(uid, session, { markRead = true } = {}) {
     if (markRead) await this.db.query("UPDATE inbox SET read = true WHERE user_id = $1 AND session_id = $2 AND role = 'agent' AND NOT read", [uid, session]);
     const messages = await this.db.query(

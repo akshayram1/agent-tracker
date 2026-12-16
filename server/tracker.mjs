@@ -78,6 +78,18 @@ export class Tracker {
       const usage = cleanUsage(p.usage);
       if (usage) await this.applyUsage(q, s, usage, turn?.id);
 
+      const agentSaid = async (raw) => {
+        const final = String(raw ?? '').trim().slice(0, 4000);
+        if (!final) return;
+        // the same stop can be reported twice (hook + log sync): keep one copy
+        const [dup] = await q(
+          `SELECT id FROM inbox WHERE session_id = $1 AND role = 'agent' AND text = $2 AND at > $3 LIMIT 1`,
+          [id, final, ts - 10 * 60_000]);
+        if (dup) return;
+        await q(`INSERT INTO inbox (user_id, session_id, role, text, at, question) VALUES ($1, $2, 'agent', $3, $4, $5)`,
+          [uid, id, final, ts, looksLikeQuestion(final)]);
+        await q('DELETE FROM inbox WHERE user_id = $1 AND at < $2', [uid, ts - 30 * 86400_000]);
+      };
       switch (ev.event) {
         case 'start':
           state = 'idle'; endedAt = null;
@@ -128,20 +140,12 @@ export class Tracker {
         case 'done': {
           await close();
           state = 'idle'; summary = text || summary;
-          const final = String(p.final ?? '').trim().slice(0, 4000);
-          if (final) {
-            // the same stop can be reported twice (hook + log sync): keep one copy
-            const [dup] = await q(
-              `SELECT id FROM inbox WHERE session_id = $1 AND role = 'agent' AND text = $2 AND at > $3 LIMIT 1`,
-              [id, final, ts - 10 * 60_000]);
-            if (!dup) {
-              await q(`INSERT INTO inbox (user_id, session_id, role, text, at, question) VALUES ($1, $2, 'agent', $3, $4, $5)`,
-                [uid, id, final, ts, looksLikeQuestion(final)]);
-              await q('DELETE FROM inbox WHERE user_id = $1 AND at < $2', [uid, ts - 30 * 86400_000]);
-            }
-          }
+          await agentSaid(p.final);
           break;
         }
+        case 'reply':                            // Cursor's reply text: inbox only, the turn goes on until stop
+          await agentSaid(p.final);
+          break;
         case 'end':
           await close();
           state = 'ended'; endedAt = ts;

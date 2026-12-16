@@ -406,6 +406,7 @@ export function createApp() {
           return send(res, 200, { ok: true });
         }
         if (req.method === 'GET' && path === '/api/inbox') return send(res, 200, await inbox.threads(me.id));
+        if (req.method === 'POST' && path === '/api/inbox/read-all') return send(res, 200, await inbox.readAll(me.id));
         if (req.method === 'GET' && path === '/api/inbox/thread') {
           const session = url.searchParams.get('session') || '';
           return send(res, 200, await inbox.thread(me.id, session, { markRead: url.searchParams.get('read') !== '0' }));
