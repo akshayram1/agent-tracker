@@ -5,6 +5,8 @@
 import { basename } from 'node:path';
 
 const MAX_REPLY = 4000;
+const LIVE_MAX = 4000;                // the tail of the reply being written
+const LIVE_FRESH_MS = 10 * 60_000;     // a draft not updated for 10 minutes is dropped
 const LIVE_MS = 8_000;                      // how long one live poll keeps the background delivery away
 const CLAIM_TTL_MS = 10 * 60_000;           // a claimed reply that was never acknowledged goes back to the queue
 const REPLY_AGENTS = new Set(['claude', 'codex']);   // sessions that can be resumed in the background
@@ -39,6 +41,47 @@ export class Inbox {
     return { unread: out.reduce((n, t) => n + t.unread, 0), threads: out };
   }
 
+  /**
+   * The reply a session is writing right now (from your Mac's watcher or the ACP runner). One row per session, overwritten,
+   * so a busy session costs one small write per update. Only taken while the session is working: a late update after the
+   * turn ended is dropped, so a finished reply is never covered by a stale draft.
+   */
+  async setLive(uid, session, { text = '', tool = '' } = {}) {
+    const [s] = await this.db.query('SELECT state FROM sessions WHERE id = $1 AND user_id = $2', [session, uid]);
+    if (!s || !['running', 'waiting'].includes(s.state)) return { ok: false };
+    const t = String(text ?? '').replace(/\u0000/g, '').slice(-LIVE_MAX), tl = String(tool ?? '').replace(/\s+/g, ' ').slice(0, 200);
+    if (!t.trim() && !tl.trim()) return { ok: false };
+    await this.db.query(
+      `INSERT INTO inbox_live (session_id, user_id, text, tool, at) VALUES ($1, $2, $3, $4, $5)
+       ON CONFLICT (session_id) DO UPDATE SET text = EXCLUDED.text, tool = EXCLUDED.tool, at = EXCLUDED.at`,
+      [session, uid, t, tl, Date.now()]);
+    if (Math.random() < 0.02) await this.db.query('DELETE FROM inbox_live WHERE at < $1', [Date.now() - 86400_000]);   // drafts of sessions that never ended
+    return { ok: true };
+  }
+
+  async live(uid, session) {
+    const [r] = await this.db.query('SELECT text, tool, at FROM inbox_live WHERE session_id = $1 AND user_id = $2 AND at > $3',
+      [session, uid, Date.now() - LIVE_FRESH_MS]);
+    return r ? { text: r.text, tool: r.tool, at: Number(r.at) } : null;
+  }
+
+  /**
+   * Held request for an open conversation: returns as soon as the draft or the thread changes, else after `wait`.
+   * Checks every 1.5s, so a viewer costs about 13 tiny reads per 20s, and only while a working session is open.
+   */
+  async waitLive(uid, session, { since = 0, last = 0, wait = 20 } = {}) {
+    const end = Date.now() + Math.min(Math.max(Number(wait) || 0, 0), 20) * 1000;
+    for (;;) {
+      const [live, [m]] = await Promise.all([
+        this.live(uid, session),
+        this.db.query('SELECT COALESCE(MAX(id), 0) AS id FROM inbox WHERE user_id = $1 AND session_id = $2', [uid, session]),
+      ]);
+      const lastId = Number(m?.id || 0), at = live?.at || 0;
+      if (at !== Number(since) || lastId !== Number(last) || Date.now() >= end) return { live, lastId };
+      await new Promise((ok) => setTimeout(ok, 1500));
+    }
+  }
+
   async readAll(uid) {
     const r = await this.db.query("UPDATE inbox SET read = true WHERE user_id = $1 AND role = 'agent' AND NOT read RETURNING id", [uid]);
     return { marked: r.length };
@@ -53,7 +96,8 @@ export class Inbox {
     const agent = s?.agent || session.split(':')[1];
     // working right now = running or waiting on you, and heard from in the last 10 minutes
     const running = Boolean(s) && ['running', 'waiting'].includes(s.state) && Date.now() - s.last_at < 10 * 60_000;
-    return { session, agent, project: basename(s?.cwd || '') || 'session', canReply: REPLY_AGENTS.has(agent), canLive: LIVE_AGENTS.has(agent), running, messages };
+    const live = running ? await this.live(uid, session) : null;
+    return { session, agent, project: basename(s?.cwd || '') || 'session', canReply: REPLY_AGENTS.has(agent), canLive: LIVE_AGENTS.has(agent), running, messages, live };
   }
 
   async reply(uid, session, text, mode = 'background') {

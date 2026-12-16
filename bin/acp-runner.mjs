@@ -154,14 +154,33 @@ async function close(s, why) {
 }
 
 // ───────────── what the agent does ─────────────
+// The reply as it is written goes to the hub word by word, batched: at most one small request per LIVE_EVERY_MS per session.
+const LIVE_EVERY_MS = Number(cfg.AGENT_CAL_ACP_LIVE_MS) || 1200;
+const STREAM = cfg.AGENT_CAL_STREAM !== '0' && (cfg.AGENT_CAL_SEND_OUTPUT ?? '1') === '1';
+function pushLive(s, soon = false) {
+  if (!STREAM || s.liveTimer) return;
+  const wait = soon ? 0 : Math.max(0, LIVE_EVERY_MS - (Date.now() - (s.liveAt || 0)));
+  s.liveTimer = setTimeout(async () => {
+    s.liveTimer = null; s.liveAt = Date.now();
+    const text = clip(redact(s.draft || ''), 100000).slice(-4000);
+    if (!text.trim() && !s.liveTool) return;
+    try { await hub('/api/live', { method: 'POST', body: { agent: s.agent, session: s.id, text, tool: s.liveTool || '' }, timeout: 5000 }); } catch { /* the final reply still arrives */ }
+  }, wait);
+}
+
 function update(s, u) {
   s.lastUsed = Date.now();
   if (u.sessionUpdate === 'agent_message_chunk' && u.content?.type === 'text') {
     s.text += u.content.text;
+    s.draft = (s.draft || '') + u.content.text;
+    pushLive(s);
   } else if (u.sessionUpdate === 'tool_call') {
     if (s.text.trim()) { s.last = s.text; s.text = ''; }      // the final message is what it says after its last tool call
     s.tools++;
     const d = describe(u);
+    if (s.draft && !s.draft.endsWith('\n\n')) s.draft += '\n\n';
+    s.liveTool = flat(`${d.tool}: ${d.detail}`, 160);
+    pushLive(s, true);
     report(s, 'PreToolUse', { tool: d.tool, detail: flat(d.detail, 140) });
   }
 }
@@ -200,7 +219,7 @@ async function permission(s, params) {
 
 /** One turn: the instruction goes in as a prompt, the agent's last message comes back as the "stop" the manager reads. */
 async function turn(s, text, ackId) {
-  s.busy = true; s.text = ''; s.last = ''; s.tools = 0; s.lastUsed = Date.now();
+  s.busy = true; s.text = ''; s.last = ''; s.tools = 0; s.lastUsed = Date.now(); s.draft = ''; s.liveTool = '';
   await report(s, 'UserPromptSubmit', { prompt: flat(text, 100), ask: clip(redact(text), 4000) });
   if (ackId) hub('/api/replies/ack', { method: 'POST', body: { id: ackId, ok: true, note: 'sent over ACP' } }).catch(() => {});
   let stop = 'end_turn';
@@ -209,6 +228,7 @@ async function turn(s, text, ackId) {
     stop = r.stopReason || 'end_turn';
   } catch (e) { stop = `error: ${clip(e.message, 120)}`; }
   s.busy = false; s.lastUsed = Date.now();
+  clearTimeout(s.liveTimer); s.liveTimer = null;     // the Stop report below ends the draft on the hub
   if (stop.startsWith('error:')) {          // if the process died, its exit says so once, clearly: do not also report a vague error
     await sleep(400);
     if (s.closed) return;

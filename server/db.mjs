@@ -233,6 +233,15 @@ const SCHEMA = `
     text        TEXT NOT NULL
   );
   CREATE INDEX IF NOT EXISTS manager_journal_session ON manager_journal(user_id, session_id, id);
+
+  -- the reply a session is writing right now: one row per session, overwritten as it grows, deleted when the turn ends
+  CREATE TABLE IF NOT EXISTS inbox_live (
+    session_id  TEXT PRIMARY KEY,
+    user_id     TEXT NOT NULL,
+    text        TEXT NOT NULL DEFAULT '',
+    tool        TEXT NOT NULL DEFAULT '',
+    at          BIGINT NOT NULL
+  );
 `;
 
 // Supabase also serves every table in "public" over its REST API to the anon and authenticated roles. The hub never uses

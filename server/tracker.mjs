@@ -90,6 +90,8 @@ export class Tracker {
           [uid, id, final, ts, looksLikeQuestion(final)]);
         await q('DELETE FROM inbox WHERE user_id = $1 AND at < $2', [uid, ts - 30 * 86400_000]);
       };
+      // a new prompt, a finished turn or a closed session ends the reply being written
+      if (['prompt', 'done', 'end'].includes(ev.event)) await q('DELETE FROM inbox_live WHERE session_id = $1', [id]);
       switch (ev.event) {
         case 'start':
           state = 'idle'; endedAt = null;

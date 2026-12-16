@@ -127,6 +127,16 @@ Swipe a card left or right (or press ← / →) to clear it from the list. Clear
 
 On a phone the tabs sit at the bottom of the screen, and the Inbox shows the list first, then one conversation full screen with a back button. The Inbox can be narrowed to one folder, and **Mark all read** clears every unread count.
 
+## Live replies: watch the agent write
+
+When you open a conversation that is working, the Inbox shows the reply as it is being written, in a dashed bubble with the tool it is running, and swaps it for the finished reply when the turn ends.
+
+- **Claude Code and Codex in a terminal or app:** the background job (every 15s) also checks their chat files every ~1.5s for 12s, reads only the new lines, and sends the reply so far when it changed. You see each message as it is written, a second or two later.
+- **Sessions the ACP runner drives:** word by word, batched to at most one update every 1.2s.
+- **Cursor:** the whole reply once it is written (its hook gives no text before that).
+
+Kept small for Vercel Hobby and the Supabase free tier: one row per working session, overwritten in place and deleted when the turn ends; the dashboard holds one request open only while the open conversation is working and the tab is visible, and it checks every 1.5s. Text is redacted like everything else. Turn it off with `AGENT_CAL_STREAM=0` in `~/.agent-tracker/config` (or `AGENT_CAL_SEND_OUTPUT=0`, which also stops sending final replies).
+
 ## Approve from the dashboard
 
 When an agent is blocked on a permission prompt, a red **banner** appears at the top of the dashboard (with a **Review** button), the tab title gets `⚠ Approve?`, and, if you turned on **Browser alerts** in the avatar menu, you get a browser notification. The **Needs approval** tile opens the same popup: which agent and project, the tool, and the full command (secrets redacted). For Claude Code, **Approve** and **Deny** answer the agent:

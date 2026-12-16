@@ -65,10 +65,14 @@ try {
   await dash('/api/inbox/reply', { session, text: 'NEEDPERM:make frobnicate' });
   const ap = await until('approval', async () => (await dash('/api/approvals')).find((a) => /make frobnicate/.test(a.detail || '')));
   check('a permission request from the agent shows up for approval, as a Bash command', ap && ap.tool === 'Bash' && ap.session === session);
+  const mid = await until('live draft', async () => { const t = await dash(`/api/inbox/thread?session=${encodeURIComponent(session)}&read=0`); return t.live ? t : null; });
+  check('while it works, the reply so far streams to the open thread', mid && /About to run make frobnicate/.test(mid.live.text));
   if (ap) await dash('/api/approvals/decide', { id: ap.id, decision: 'allow' });
   const rep3 = await until('permission result', async () => { const c = await mac('/api/manager/chat/claim'); return c.kind === 'session' ? c : null; });
   check('approving it answers the agent with the allow option', rep3 && /permission was allow-once/.test(rep3.text));
   if (rep3) await mac('/api/manager/chat/answer', { id: rep3.id, reply: 'ok', actions: [] });
+  const after = await dash(`/api/inbox/thread?session=${encodeURIComponent(session)}&read=0`);
+  check('when the turn ends, the draft gives way to the finished reply', after.live == null && after.messages?.some((m) => m.role === 'agent' && /permission was allow-once/.test(m.text)));
 
   await dash('/api/inbox/reply', { session, text: 'NEEDPERM:make other' });
   const ap2 = await until('second approval', async () => (await dash('/api/approvals')).find((a) => /make other/.test(a.detail || '')));

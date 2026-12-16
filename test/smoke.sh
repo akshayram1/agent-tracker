@@ -187,6 +187,43 @@ echo '{"hook_event_name":"beforeSubmitPrompt","conversation_id":"cr1","prompt":"
 echo '{"hook_event_name":"afterAgentResponse","conversation_id":"cr1","text":"There are 7 open tickets.","workspace_roots":["/w/cur"]}' | "$A" event cursor >/dev/null; sleep 1.5
 check "Cursor's reply (afterAgentResponse) lands in the inbox" "curl -s -u x:pw 'localhost:$PORT/api/inbox/thread?session=owner:cursor:cr1&read=0' | jq -e 'any(.messages[]; .role == \"agent\" and .text == \"There are 7 open tickets.\")' >/dev/null"
 check "mark all read clears every unread count"  "curl -s -u x:pw -X POST localhost:$PORT/api/inbox/read-all -H 'content-type: application/json' -d '{}' | jq -e '.marked >= 0' >/dev/null && curl -s -u x:pw localhost:$PORT/api/inbox | jq -e '.unread == 0 and all(.threads[]; .unread == 0)' >/dev/null"
+echo "live replies (streaming)"
+lpost() { curl -s -X POST -H 'authorization: Bearer tok' -H 'content-type: application/json' "localhost:$PORT/api/live" -d "$1"; }
+lthread() { curl -s -u x:pw "localhost:$PORT/api/inbox/thread?session=owner:$1&read=0"; }
+echo '{"hook_event_name":"UserPromptSubmit","session_id":"st1","cwd":"/w/st","prompt":"explain the build"}' | "$A" event claude >/dev/null; sleep 1.5
+check "a draft is taken while the session works"      "lpost '{\"agent\":\"claude\",\"session\":\"st1\",\"text\":\"The build has two steps\",\"tool\":\"Bash: npm run build\"}' | jq -e '.ok == true' >/dev/null"
+check "the open thread shows the draft"               "lthread claude:st1 | jq -e '.live.text == \"The build has two steps\" and .live.tool == \"Bash: npm run build\"' >/dev/null"
+LAT="$(lthread claude:st1 | jq -r .live.at)"; LLAST="$(lthread claude:st1 | jq -r '[.messages[].id] | max // 0')"
+check "the held request returns at once when you are behind" "curl -s -u x:pw 'localhost:$PORT/api/inbox/live?session=owner:claude:st1&since=0&last=$LLAST&wait=5' | jq -e '.live.text == \"The build has two steps\"' >/dev/null"
+( sleep 1; lpost '{"agent":"claude","session":"st1","text":"The build has two steps: compile and bundle"}' >/dev/null ) &
+T0=$SECONDS; LR="$(curl -s -u x:pw "localhost:$PORT/api/inbox/live?session=owner:claude:st1&since=$LAT&last=$LLAST&wait=10")"
+check "the held request wakes up when the reply grows" "echo '$LR' | jq -e '.live.text | endswith(\"compile and bundle\")' >/dev/null && [ \$((SECONDS - T0)) -lt 6 ]"
+check "the hub keeps at most 4000 characters of a draft" "lpost \"{\\\"agent\\\":\\\"claude\\\",\\\"session\\\":\\\"st1\\\",\\\"text\\\":\\\"$(printf 'x%.0s' $(seq 5000))\\\"}\" | jq -e .ok >/dev/null && [ \$(lthread claude:st1 | jq -r '.live.text | length') -eq 4000 ]"
+curl -s -X POST -H 'authorization: Bearer tok' -H 'content-type: application/json' localhost:$PORT/events -d '{"agent":"claude","hook":"Stop","session":"st1","cwd":"/w/st","final":"Two steps: compile, then bundle."}' >/dev/null
+check "the finished reply replaces the draft"         "lthread claude:st1 | jq -e '.live == null and (.messages | last | .text == \"Two steps: compile, then bundle.\")' >/dev/null"
+check "a late draft after the turn ended is dropped"  "lpost '{\"agent\":\"claude\",\"session\":\"st1\",\"text\":\"late\"}' | jq -e '.ok == false' >/dev/null && lthread claude:st1 | jq -e '.live == null' >/dev/null"
+check "a draft for an unknown session is dropped"     "lpost '{\"agent\":\"claude\",\"session\":\"nope\",\"text\":\"x\"}' | jq -e '.ok == false' >/dev/null"
+check "a draft without a token is refused"            "[ \$(curl -s -o /dev/null -w '%{http_code}' -X POST -H 'content-type: application/json' localhost:$PORT/api/live -d '{}') = 401 ]"
+# the Mac watcher reads the chat files themselves
+CP="$TMP/cprojects/-w-st2"; mkdir -p "$CP"; export AGENT_CAL_CLAUDE_PROJECTS="$TMP/cprojects"
+echo '{"hook_event_name":"UserPromptSubmit","session_id":"st2","cwd":"/w/st2","prompt":"fix it"}' | "$A" event claude >/dev/null; sleep 1.5
+printf '%s\n' '{"type":"user","message":{"role":"user","content":"fix it"}}' \
+  '{"type":"assistant","message":{"content":[{"type":"text","text":"Looking at the failing test. key sk-abcdefghijklmnop1234"},{"type":"tool_use","name":"Bash","input":{"command":"npm test"}}]}}' >"$CP/st2.jsonl"
+"$A" live >/dev/null 2>&1
+check "the watcher sends the reply as Claude writes it" "lthread claude:st2 | jq -e '(.live.text | startswith(\"Looking at the failing test\")) and .live.tool == \"Bash: npm test\"' >/dev/null"
+check "the watcher redacts secrets"                  "lthread claude:st2 | jq -e '(.live.text | contains(\"sk-abc\") | not) and (.live.text | contains(\"[redacted]\"))' >/dev/null"
+printf '%s' '{"type":"assistant","message":{"content":[{"type":"text","text":"half a li' >>"$CP/st2.jsonl"
+"$A" live >/dev/null 2>&1
+check "a half-written line waits"                    "lthread claude:st2 | jq -e '.live.text | contains(\"half\") | not' >/dev/null"
+printf '%s\n' 'ne"}]}}' '{"type":"user","message":{"content":[{"type":"tool_result","content":"ok"}]}}' >>"$CP/st2.jsonl"
+"$A" live >/dev/null 2>&1
+check "it reads only the new lines and keeps the reply so far" "lthread claude:st2 | jq -e '(.live.text | startswith(\"Looking\")) and (.live.text | endswith(\"half a line\"))' >/dev/null"
+printf '%s\n' '{"type":"user","message":{"role":"user","content":"now the docs"}}' '{"type":"assistant","message":{"content":[{"type":"text","text":"Updating the README."}]}}' >>"$CP/st2.jsonl"
+echo '{"hook_event_name":"UserPromptSubmit","session_id":"st2","cwd":"/w/st2","prompt":"now the docs"}' | "$A" event claude >/dev/null; sleep 1.5
+"$A" live >/dev/null 2>&1
+check "a new prompt starts a fresh draft"            "lthread claude:st2 | jq -e '.live.text == \"Updating the README.\"' >/dev/null"
+check "with streaming off, nothing is sent"          "printf '%s\n' '{\"type\":\"assistant\",\"message\":{\"content\":[{\"type\":\"text\",\"text\":\"secret plan\"}]}}' >>'$CP/st2.jsonl'; AGENT_CAL_STREAM=0 '$A' live >/dev/null 2>&1; lthread claude:st2 | jq -e '.live.text == \"Updating the README.\"' >/dev/null"
+unset AGENT_CAL_CLAUDE_PROJECTS
 check "empty reply is rejected"                   "[ \$(curl -s -o /dev/null -w '%{http_code}' -u x:pw -X POST localhost:$PORT/api/inbox/reply -H 'content-type: application/json' -d '{\"session\":\"owner:claude:ib1\",\"text\":\"  \"}') = 400 ]"
 check "reply to a Cursor session is rejected"     "[ \$(curl -s -o /dev/null -w '%{http_code}' -u x:pw -X POST localhost:$PORT/api/inbox/reply -H 'content-type: application/json' -d '{\"session\":\"owner:cursor:c\",\"text\":\"hi\"}') = 400 ]"
 check "reply without json content type -> 415"    "[ \$(curl -s -o /dev/null -w '%{http_code}' -u x:pw -X POST localhost:$PORT/api/inbox/reply -d 'x=1') = 415 ]"

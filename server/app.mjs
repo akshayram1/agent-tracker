@@ -243,6 +243,15 @@ export function createApp() {
         // a window the manager is driving waits while the manager is still deciding what to tell it next
         return send(res, 200, r.id ? r : { ...r, managerBusy: await chat.reportPending(who.id, sid), goalActive: await chat.goalActive(who.id, sid) });
       }
+      // your Mac (watcher or ACP runner, Bearer): the reply a session is writing right now
+      if (path === '/api/live' && req.method === 'POST') {
+        const who = await tokenUser(req, users);
+        if (!who) return send(res, 401, { error: 'bad token' });
+        const b = await readJson(req);
+        const agent = String(b.agent || ''), native = String(b.session || '');
+        if (!/^[a-z]{2,12}$/.test(agent) || !native || native.length > 200) return send(res, 400, { error: 'agent and session are required' });
+        return send(res, 200, await inbox.setLive(who.id, `${who.id}:${agent}:${native}`, b));
+      }
       // the agent's PermissionRequest hook (Bearer): file a request, poll for your answer, report how it ended
       if (path === '/api/approvals/request' && req.method === 'POST') {
         const who = await tokenUser(req, users);
@@ -406,6 +415,10 @@ export function createApp() {
           return send(res, 200, { ok: true });
         }
         if (req.method === 'GET' && path === '/api/inbox') return send(res, 200, await inbox.threads(me.id));
+        if (req.method === 'GET' && path === '/api/inbox/live') {
+          const p = url.searchParams;
+          return send(res, 200, await inbox.waitLive(me.id, p.get('session') || '', { since: p.get('since'), last: p.get('last'), wait: p.get('wait') }));
+        }
         if (req.method === 'POST' && path === '/api/inbox/read-all') return send(res, 200, await inbox.readAll(me.id));
         if (req.method === 'GET' && path === '/api/inbox/thread') {
           const session = url.searchParams.get('session') || '';

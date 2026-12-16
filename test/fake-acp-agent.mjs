@@ -24,6 +24,7 @@ async function handle(msg) {
     const m = /NEEDPERM:(.+)$/m.exec(text);
     if (m) {
       const cmd = m[1].trim();
+      chunk(sid, `About to run ${cmd}. `);
       const r = await ask('session/request_permission', { sessionId: sid, toolCall: { toolCallId: 't2', title: cmd, kind: 'execute', status: 'pending', rawInput: { command: cmd } },
         options: [{ optionId: 'allow-once', name: 'Allow', kind: 'allow_once' }, { optionId: 'reject', name: 'Reject', kind: 'reject_once' }] });
       chunk(sid, `permission was ${r.outcome?.optionId || r.outcome?.outcome}`);

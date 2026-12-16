@@ -34,12 +34,12 @@ CURSOR_EVENTS="beforeSubmitPrompt beforeShellExecution afterFileEdit afterAgentR
 load_conf() {
   [ -f "$CONF" ] || return 0
   local n
-  for n in URL TOKEN SEND_PROMPT SEND_OUTPUT REPLIES LIVE LIVE_WAIT APPROVE APPROVE_WAIT MANAGER MANAGER_MODEL MANAGER_CHAT_MODEL MANAGER_MAX_PER_HOUR MANAGER_ROOTS; do
+  for n in URL TOKEN SEND_PROMPT SEND_OUTPUT REPLIES LIVE LIVE_WAIT APPROVE APPROVE_WAIT MANAGER MANAGER_MODEL MANAGER_CHAT_MODEL MANAGER_MAX_PER_HOUR MANAGER_ROOTS STREAM; do
     eval "if [ -n \"\${AGENT_CAL_$n+x}\" ]; then _env_$n=\"\$AGENT_CAL_$n\"; _hasenv_$n=1; else _hasenv_$n=; fi"
   done
   # shellcheck disable=SC1090
   . "$CONF"
-  for n in URL TOKEN SEND_PROMPT SEND_OUTPUT REPLIES LIVE LIVE_WAIT APPROVE APPROVE_WAIT MANAGER MANAGER_MODEL MANAGER_CHAT_MODEL MANAGER_MAX_PER_HOUR MANAGER_ROOTS; do
+  for n in URL TOKEN SEND_PROMPT SEND_OUTPUT REPLIES LIVE LIVE_WAIT APPROVE APPROVE_WAIT MANAGER MANAGER_MODEL MANAGER_CHAT_MODEL MANAGER_MAX_PER_HOUR MANAGER_ROOTS STREAM; do
     eval "[ -n \"\$_hasenv_$n\" ] && AGENT_CAL_$n=\"\$_env_$n\""
   done
   return 0
@@ -363,6 +363,93 @@ uninstall_codex_sync() {
 }
 
 
+# ───────────────────── Live: the reply while it is being written ─────────────────────
+# Claude Code and Codex write each message to their chat file as it is produced. While the background job runs (every 15s),
+# it also checks those files every ~1.5s for 12s and sends the reply so far to the hub, so the Inbox shows it as it grows.
+# Only files changed since the last look are read, only their new lines, and only when the draft changed is anything sent
+# (one small request per change). Redacted like everything else. Off with AGENT_CAL_STREAM=0 (or AGENT_CAL_SEND_OUTPUT=0).
+LIVE_CLAUDE='
+  reduce (inputs | fromjson? | objects) as $l ($st;
+    if $l.type == "user" and ($l.isMeta | not) and ($l.isSidechain | not) and ((($l.message.content | type) == "string")
+         or ([$l.message.content[]? | select(type == "object" and .type == "text")] | length > 0 and ([$l.message.content[]? | select(type == "object" and .type == "tool_result")] | length == 0)))
+      then {text: "", tool: ""}
+    elif $l.type == "assistant" and ($l.isSidechain | not) then
+      reduce ($l.message.content[]? | objects) as $c (.;
+        if $c.type == "text" and (($c.text // "") | length) > 0 then .text = (if .text == "" then $c.text else .text + "\n\n" + $c.text end)
+        elif $c.type == "tool_use" then .tool = (($c.name // "Tool") + ": " + (($c.input.command // $c.input.file_path // $c.input.pattern // $c.input.url // $c.input.description // "") | tostring))
+        else . end)
+    else . end)
+  | .text |= (if length > 8000 then .[-8000:] else . end)'
+LIVE_CODEX='
+  reduce (inputs | fromjson? | objects) as $l ($st;
+    if $l.type == "event_msg" and $l.payload.type == "user_message" then {text: "", tool: ""}
+    elif $l.type == "event_msg" and $l.payload.type == "agent_message" and (($l.payload.message // "") | length) > 0
+      then .text = (if .text == "" then $l.payload.message else .text + "\n\n" + $l.payload.message end)
+    elif $l.type == "response_item" and ($l.payload.type == "function_call" or $l.payload.type == "custom_tool_call") then
+      .tool = (($l.payload.name // "tool") + ": " + ((try ($l.payload.arguments | fromjson) catch {}) | (.cmd? // .command? // "") | if type == "array" then join(" ") else tostring end))
+    elif $l.type == "event_msg" and $l.payload.type == "task_complete" then {text: "", tool: ""}
+    else . end)
+  | .text |= (if length > 8000 then .[-8000:] else . end)'
+
+live_file() {   # agent file
+  local agent="$1" f="$2" sid key st off size chunk body draft sent LC_ALL=C
+  if [ "$agent" = claude ]; then sid="$(basename "$f" .jsonl)"
+  else sid="$(basename "$f" .jsonl | grep -Eo '[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$')"; fi
+  [ -n "$sid" ] || return 0
+  [ -e "$HOME_DIR/acp-sessions/$sid" ] && return 0      # the ACP runner streams this one itself
+  key="$LIVE_DIR/$agent-$sid"
+  size="$(stat -f %z "$f" 2>/dev/null || stat -c %s "$f" 2>/dev/null)"; [ -n "$size" ] || return 0
+  off="$(cat "$key.off" 2>/dev/null)"
+  if [ -z "$off" ] || [ "$off" -gt "$size" ]; then       # first look (or the file was rewritten): start from its last 256 KB
+    off=$(( size > 262144 ? size - 262144 : 0 )); printf '{"text":"","tool":""}' >"$key.st"
+  fi
+  [ "$size" -gt "$off" ] || return 0
+  chunk="$(tail -c +$((off + 1)) "$f" | head -c $((size - off)); printf x)"; chunk="${chunk%x}"
+  case "$chunk" in *$'\n'*) ;; *) return 0 ;; esac        # wait for a whole line
+  body="${chunk%$'\n'*}"$'\n'
+  st="$(cat "$key.st" 2>/dev/null)"; [ -n "$st" ] || st='{"text":"","tool":""}'
+  if [ "$agent" = claude ]; then draft="$(printf '%s' "$body" | jq -c -R -n --argjson st "$st" "$LIVE_CLAUDE" 2>/dev/null)"
+  else draft="$(printf '%s' "$body" | jq -c -R -n --argjson st "$st" "$LIVE_CODEX" 2>/dev/null)"; fi
+  [ -n "$draft" ] || draft="$st"
+  printf '%s' $((off + ${#body})) >"$key.off"; printf '%s' "$draft" >"$key.st"
+  sent="$(cat "$key.sent" 2>/dev/null)"
+  [ "$draft" != "$sent" ] || return 0
+  printf '%s' "$draft" | jq -e '(.text + .tool) | length > 0' >/dev/null 2>&1 || { printf '%s' "$draft" >"$key.sent"; return 0; }
+  local payload
+  payload="$(printf '%s' "$draft" | jq -c --arg a "$agent" --arg s "$sid" "$JQ_DEFS"' {agent: $a, session: $s, text: (.text | redact | .[-4000:]), tool: (.tool | txt(160))}' 2>/dev/null)" || return 0
+  hub_post /api/live "$payload" >/dev/null && printf '%s' "$draft" >"$key.sent"
+  return 0
+}
+
+live_scan() {
+  local f stamp="$LIVE_DIR/.seen" claude="${AGENT_CAL_CLAUDE_PROJECTS:-$HOME/.claude/projects}" codex="${AGENT_CAL_CODEX_SESSIONS:-$HOME/.codex/sessions}"
+  local newer=(-mmin -2); [ -f "$stamp" ] && newer=(-newer "$stamp")
+  touch "$stamp.next"
+  if [ -d "$claude" ]; then
+    while IFS= read -r f; do [ -n "$f" ] && live_file claude "$f"; done < <(find "$claude" -mindepth 2 -maxdepth 2 -name '*.jsonl' "${newer[@]}" 2>/dev/null)
+  fi
+  if [ -d "$codex" ]; then
+    local d dirs=()
+    for d in "$codex/$(date +%Y/%m/%d)" "$codex/$(date -v-1d +%Y/%m/%d 2>/dev/null || date -d yesterday +%Y/%m/%d 2>/dev/null)"; do [ -d "$d" ] && dirs+=("$d"); done
+    if [ ${#dirs[@]} -gt 0 ]; then
+      while IFS= read -r f; do [ -n "$f" ] && live_file codex "$f"; done < <(find "${dirs[@]}" -maxdepth 1 -name 'rollout-*.jsonl' "${newer[@]}" 2>/dev/null)
+    fi
+  fi
+  mv "$stamp.next" "$stamp"
+}
+
+cmd_live() {   # [seconds]: watch for that long (default one pass)
+  load_conf
+  [ "${AGENT_CAL_STREAM:-1}" != 0 ] && [ "${AGENT_CAL_SEND_OUTPUT:-1}" = 1 ] || return 0
+  command -v jq >/dev/null 2>&1 || return 0
+  LIVE_DIR="$HOME_DIR/live"; mkdir -p "$LIVE_DIR"
+  local secs="${1:-0}" end=$((SECONDS + ${1:-0}))
+  find "$LIVE_DIR" -type f -mtime +2 -delete 2>/dev/null     # state of chats long finished
+  live_scan
+  while [ $SECONDS -lt $end ]; do sleep "${AGENT_CAL_LIVE_EVERY:-1.5}"; live_scan; done
+  return 0
+}
+
 # ───────────────────── Replies: hand your inbox answers to the agent ─────────────────────
 # When you answer in the dashboard inbox, the hub queues the reply. If replies are switched on for this Mac
 # (AGENT_CAL_REPLIES=1, see `enable-replies`), we resume that agent's own session with it:
@@ -428,7 +515,7 @@ cmd_deliver() {
 }
 
 # What the background job runs every 15 seconds.
-cmd_tick() { ( cmd_codex_sync ) ; ( cmd_deliver ) ; ( cmd_manager_chat ) ; }
+cmd_tick() { ( cmd_codex_sync ) ; ( cmd_deliver ) ; ( cmd_manager_chat ) ; ( cmd_live "${AGENT_CAL_LIVE_SECONDS:-12}" ) ; }
 
 set_config_flag() {   # name value: rewrite one line of the config, keep mode 600
   [ -f "$CONF" ] || { say "no config yet: run setup first"; exit 1; }
@@ -909,6 +996,10 @@ save_config() {   # $1 url  $2 token
     printf 'AGENT_CAL_MANAGER=%q\n' "${AGENT_CAL_MANAGER:-off}"
     printf 'AGENT_CAL_MANAGER_MODEL=%q\n' "${AGENT_CAL_MANAGER_MODEL:-haiku}"
     printf 'AGENT_CAL_MANAGER_MAX_PER_HOUR=%q\n' "${AGENT_CAL_MANAGER_MAX_PER_HOUR:-60}"
+    # kept as they were: setup must never drop a setting you chose
+    [ -n "${AGENT_CAL_MANAGER_ROOTS:-}" ] && printf 'AGENT_CAL_MANAGER_ROOTS=%q\n' "$AGENT_CAL_MANAGER_ROOTS"
+    [ -n "${AGENT_CAL_MANAGER_CHAT_MODEL:-}" ] && printf 'AGENT_CAL_MANAGER_CHAT_MODEL=%q\n' "$AGENT_CAL_MANAGER_CHAT_MODEL"
+    printf 'AGENT_CAL_STREAM=%q\n' "${AGENT_CAL_STREAM:-1}"
   } >"$CONF"
   chmod 600 "$CONF"
   say "  + saved $CONF"
@@ -1035,6 +1126,7 @@ case "${1:-}" in
   uninstall) shift; cmd_uninstall "$@" ;;
   status)    cmd_status ;;
   codex-sync) cmd_codex_sync ;;
+  live) shift; cmd_live "${1:-0}" ;;
   manager-chat) cmd_manager_chat ;;
   manager-folders) shift; cmd_manager_folders "$@" ;;
   deliver)   cmd_deliver ;;

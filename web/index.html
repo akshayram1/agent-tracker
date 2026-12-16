@@ -549,6 +549,12 @@
   .ib-top b { flex: 1; font: 400 11px/1 var(--mono); text-transform: uppercase; color: var(--muted); }
   .ib-top .btn { padding: 5px 9px 4px; font-size: 12px; }
   .ib-back { display: none; }
+  .bub.live { border-style: dashed; }
+  .typing { display: inline-flex; gap: 3px; margin-right: 6px; vertical-align: middle; }
+  .typing i { width: 5px; height: 5px; border-radius: 50%; background: currentColor; opacity: .3; animation: typing 1.2s infinite; }
+  .typing i:nth-child(2) { animation-delay: .2s; } .typing i:nth-child(3) { animation-delay: .4s; }
+  @keyframes typing { 30% { opacity: 1; } }
+  @media (prefers-reduced-motion: reduce) { .typing i { animation: none; opacity: .7; } }
   @media (max-width: 860px) {
     .reels, .reels-empty { height: calc(100dvh - 118px); }
     .reel { padding: 20px 18px 24px; }
@@ -1391,6 +1397,29 @@ function statusLine(m) {
   return `<span class="meta">${stale ? "Your Mac hasn't picked this up. Is it on, and are replies enabled? Run <code>agent-cal.sh enable-replies</code>" : 'Waiting for your Mac to pick this up…'}</span>`;
 }
 
+const liveBubble = (l) => `<div class="bub agent live">${l.text ? fmtMsg(l.text) : ''}<span class="meta"><span class="typing" aria-hidden="true"><i></i><i></i><i></i></span>${l.tool ? `${esc(l.tool)} · ` : ''}writing… ${fmtTime(l.at)}</span></div>`;
+
+/* While the open conversation is working, hold one request open: it returns as soon as the reply grows or a message lands.
+   Nothing is held for an idle conversation, a hidden tab or another view, so it costs nothing when you are not watching. */
+let liveRun = 0, liveFor = '';
+async function watchLive() {
+  const run = ++liveRun;
+  liveFor = thread?.session || '';
+  try { await liveLoop(run); } finally { if (run === liveRun) liveFor = ''; }
+}
+async function liveLoop(run) {
+  while (run === liveRun && view === 'inbox' && thread?.running && !document.hidden) {
+    const sid = thread.session;
+    const last = thread.messages.reduce((n, m) => Math.max(n, Number(m.id) || 0), 0);
+    let r;
+    try { r = await api(`/api/inbox/live?session=${encodeURIComponent(sid)}&since=${thread.live?.at || 0}&last=${last}&wait=20`); }
+    catch (e) { if (e.message === 'login') return; await new Promise((ok) => setTimeout(ok, 3000)); continue; }
+    if (run !== liveRun || thread?.session !== sid) return;
+    if (r.lastId !== last) { await loadThread(false); continue; }
+    thread.live = r.live; renderThread();
+  }
+}
+
 function renderThread() {
   const box = $('ibMsgs'), t = thread;
   if (!t) {
@@ -1402,7 +1431,8 @@ function renderThread() {
   const near = box.scrollHeight - box.scrollTop - box.clientHeight < 80;
   $('ibHead').innerHTML = `<button class="btn ib-back" id="ibBack" aria-label="Back to conversations">‹</button><span class="ag" style="background:var(--${agentClass(t.agent)})"></span><b>${esc(LABEL[t.agent] || t.agent)} · ${esc(t.project)}</b>`;
   box.innerHTML = t.messages.map((m) => `
-    <div class="bub ${m.role} ${m.role === 'agent' && m.question ? 'q' : ''}">${fmtMsg(m.text)}${m.role === 'user' ? statusLine(m) : `<span class="meta">${fmtTime(m.at)}${m.question ? ' · waiting for your answer' : ''}</span>`}</div>`).join('');
+    <div class="bub ${m.role} ${m.role === 'agent' && m.question ? 'q' : ''}">${fmtMsg(m.text)}${m.role === 'user' ? statusLine(m) : `<span class="meta">${fmtTime(m.at)}${m.question ? ' · waiting for your answer' : ''}</span>`}</div>`).join('')
+    + (t.live ? liveBubble(t.live) : '');
   if (near || box.dataset.s !== t.session) box.scrollTop = box.scrollHeight;
   box.dataset.s = t.session;
   const can = t.canReply;
@@ -1419,6 +1449,8 @@ async function loadThread(markRead = true) {
   try { thread = await api(`/api/inbox/thread?session=${encodeURIComponent(openSession)}&read=${markRead && view === 'inbox' && !document.hidden ? 1 : 0}`); }
   catch (e) { if (e.message === 'login') return; thread = null; }
   renderThread();
+  if (thread?.running && view === 'inbox' && !document.hidden) { if (liveFor !== thread.session) watchLive(); }
+  else { liveRun++; liveFor = ''; }
 }
 
 async function loadInbox() {
