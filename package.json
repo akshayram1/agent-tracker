@@ -16,5 +16,8 @@
   "dependencies": {
     "@electric-sql/pglite": "^0.5.12",
     "postgres": "^3.4.9"
+  },
+  "devDependencies": {
+    "@agentclientprotocol/sdk": "^2.13.2"
   }
 }

@@ -60,10 +60,35 @@ export class Inbox {
     if (!s) throw err(404, 'no such conversation');
     if (mode === 'live' && !LIVE_AGENTS.has(s.agent)) throw err(400, 'live chat replies work for Claude Code only; use background for this agent');
     if (!REPLY_AGENTS.has(s.agent)) throw err(400, 'replies work for Claude Code and Codex sessions only');
+    // a session the ACP runner on your Mac owns takes its next instruction straight from the runner, never through a window or a resume
+    if (await this.isAcp(uid, session)) mode = 'acp';
     const [row] = await this.db.query(
       `INSERT INTO inbox (user_id, session_id, role, text, at, read, status, mode) VALUES ($1, $2, 'user', $3, $4, true, 'pending', $5)
        RETURNING id, role, text, at, status, mode`, [uid, session, clean, Date.now(), mode]);
     return row;
+  }
+
+  async isAcp(uid, session) {
+    const [r] = await this.db.query(
+      `SELECT 1 FROM manager_launches WHERE user_id = $1 AND session_id = $2 AND engine = 'acp' AND status IN ('claimed', 'started') LIMIT 1`, [uid, session]);
+    return Boolean(r);
+  }
+
+  /** The ACP runner asks for instructions queued for the sessions it owns (claimed once; one never acknowledged goes back). */
+  async acpClaim(uid, limit = 5) {
+    const now = Date.now();
+    const rows = await this.db.query(
+      `UPDATE inbox SET status = 'delivering', claimed_at = $2
+        WHERE id IN (SELECT id FROM inbox WHERE user_id = $1 AND role = 'user' AND mode = 'acp'
+                       AND (status = 'pending' OR (status = 'delivering' AND claimed_at < $3)) ORDER BY at, id LIMIT $4)
+        RETURNING id, session_id, text`, [uid, now, now - 3 * 60_000, limit]);
+    const out = [];
+    for (const r of rows) {
+      const [s] = await this.db.query('SELECT agent, cwd FROM sessions WHERE id = $1', [r.session_id]);
+      const parts = r.session_id.split(':');
+      out.push({ id: Number(r.id), agent: s?.agent || parts[1], session: parts.slice(2).join(':'), hubSession: r.session_id, cwd: s?.cwd || '', text: r.text });
+    }
+    return out;
   }
 
   /** What a Mac should deliver next. Claiming marks the rows so two Macs never deliver the same reply. */

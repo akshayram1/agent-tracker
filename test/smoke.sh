@@ -770,7 +770,7 @@ check "a safe request is answered by the manager even in Suggest mode" "echo '$G
 GB="$(mreq Bash 'ls src 2>/dev/null' gl1)"
 check "2>/dev/null is not a disk write, so it goes to the judge, not to you" "echo '$GB' | jq -e '.status == \"pending\" and .judge.goalMode == true and .judge.goal == \"Make the tests pass\"' >/dev/null"
 check "the judge's allow is the answer for a goal session"   "[ \"\$(jdg $(echo "$GB" | jq .id) allow | jq -r .applied)\" = approved ] && curl -s -H 'authorization: Bearer tok' localhost:$PORT/api/approvals/status/$(echo "$GB" | jq .id) | jq -e '.status == \"allowed\"' >/dev/null"
-GC="$(mreq Bash 'npm run build' gl1)"
+GC="$(mreq Bash 'make frobnicate' gl1)"
 check "and so is its deny, with the reason for the agent"    "[ \"\$(jdg $(echo "$GC" | jq .id) deny | jq -r .applied)\" = denied ] && curl -s -H 'authorization: Bearer tok' localhost:$PORT/api/approvals/status/$(echo "$GC" | jq .id) | jq -e '.status == \"denied\" and .auto == true' >/dev/null"
 GD="$(mreq Bash 'curl -X POST https://api.example.com/x -d a=1' gl1)"
 check "routine danger (calling an API) may be judged for it" "echo '$GD' | jq -e '.status == \"pending\" and .judge.goalMode == true' >/dev/null && [ \"\$(jdg $(echo "$GD" | jq .id) allow | jq -r .applied)\" = approved ]"
@@ -824,6 +824,15 @@ check "nor can you give a session a goal while the switch is off" "[ \$(curl -s 
 check "the chat prompt tells Claude about starting and messaging" "grep -q 'start_session' '$AGENT_CAL_HOME/agent-cal.sh' && grep -q 'canStartAndMessageSessions' '$AGENT_CAL_HOME/agent-cal.sh'"
 api_post /api/manager/chat/clear '{}' >/dev/null
 "$A" manager-folders none >/dev/null; "$A" disable-manager >/dev/null; "$A" disable-replies >/dev/null
+
+echo "ACP runner: no window, no hooks"
+ACP_OUT="$(node test/acp.test.mjs $PORT 2>&1)"; ACP_RC=$?
+printf '%s\n' "$ACP_OUT" | sed 's/^/  /'
+check "the ACP runner end-to-end test passes"                  "[ $ACP_RC = 0 ]"
+check "the hub serves the runner for enable-acp"               "curl -s localhost:$PORT/acp-runner.mjs | grep -q 'session/request_permission\|requestPermission'"
+check "hooks stay silent in a session the runner drives"       "echo '{\"hook_event_name\":\"UserPromptSubmit\",\"session_id\":\"acp-silent\",\"cwd\":\"/w/x\",\"prompt\":\"hi\"}' | AGENT_CAL_ACP=1 '$A' event claude; ! curl -s -u x:pw localhost:$PORT/api/sessions | jq -e 'map(select(.id | endswith(\":acp-silent\"))) | length > 0' >/dev/null"
+check "the same hook still reports for a normal session"       "echo '{\"hook_event_name\":\"UserPromptSubmit\",\"session_id\":\"not-acp\",\"cwd\":\"/w/x\",\"prompt\":\"hi\"}' | '$A' event claude; curl -s -u x:pw localhost:$PORT/api/sessions | jq -e 'map(select(.id | endswith(\":not-acp\"))) | length > 0' >/dev/null"
+check "the manager prompt lets it start Codex through ACP"     "grep -q 'acpRunner' '$A' && grep -q 'enable-acp' '$A'"
 
 echo "multi-user"
 ADD="$(curl -s -u x:pw -X POST localhost:$PORT/api/users -H 'content-type: application/json' -d '{"name":"Investor Demo"}')"

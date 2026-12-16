@@ -211,6 +211,10 @@ const SCHEMA = `
   ALTER TABLE manager_launches ADD COLUMN IF NOT EXISTS auto_turns INTEGER NOT NULL DEFAULT 0;
   ALTER TABLE manager_chat ADD COLUMN IF NOT EXISTS session_id TEXT;                                -- role 'session': which session reported
   ALTER TABLE manager_chat ADD COLUMN IF NOT EXISTS launch_id BIGINT;
+  -- ACP: a runner on your Mac drives Claude / Codex headlessly (Agent Client Protocol) instead of opening a Terminal window
+  ALTER TABLE manager_launches ADD COLUMN IF NOT EXISTS engine TEXT NOT NULL DEFAULT 'terminal';    -- terminal | acp
+  ALTER TABLE manager_launches ADD COLUMN IF NOT EXISTS agent TEXT NOT NULL DEFAULT 'claude';       -- claude | codex
+  ALTER TABLE manager_settings ADD COLUMN IF NOT EXISTS acp_seen_at BIGINT;                         -- the runner last asked for work
   CREATE INDEX IF NOT EXISTS manager_launches_user ON manager_launches(user_id, status);                           -- a Mac with the manager on last asked for chat messages
   -- a goal: the manager runs a whole session toward it (answers its requests, gives it the next instruction, asks you only when it must)
   ALTER TABLE manager_sessions ADD COLUMN IF NOT EXISTS goal TEXT;

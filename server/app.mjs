@@ -15,6 +15,7 @@ import { Users, OWNER_ID, sha256, safeEqual } from './users.mjs';
 const root = join(dirname(fileURLToPath(import.meta.url)), '..');
 const webDir = join(root, 'web');
 const installer = join(root, 'bin', 'agent-cal.sh');
+const acpRunner = join(root, 'bin', 'acp-runner.mjs');
 const MAX_BODY = 256 * 1024;       // a batch of up to 200 events (codex-sync) fits; single events are tiny
 const SESSION_MS = 30 * 24 * 3600 * 1000;
 const TYPES = {
@@ -181,6 +182,10 @@ export function createApp() {
         return send(res, 200, await readFile(installer), { 'content-type': 'text/x-shellscript; charset=utf-8' });
       }
 
+      if (req.method === 'GET' && path === '/acp-runner.mjs') {
+        return send(res, 200, await readFile(acpRunner), { 'content-type': 'text/javascript; charset=utf-8' });
+      }
+
       if (cfg.hosted && !cfg.ownerPassword) return send(res, 503, 'Set AGENT_TRACKER_PASSWORD to enable the dashboard.');
       const { tracker, users, inbox, approvals, manager, chat } = await services();
 
@@ -263,6 +268,14 @@ export function createApp() {
         let roots = null;
         try { roots = url.searchParams.has('roots') ? JSON.parse(url.searchParams.get('roots')) : null; } catch { /* ignore */ }
         return send(res, 200, await chat.claim(who.id, roots));
+      }
+      // the ACP runner on your Mac (Bearer): sessions to start and instructions to deliver, held open a few seconds
+      if (path === '/api/acp/claim' && req.method === 'GET') {
+        const who = await tokenUser(req, users);
+        if (!who) return send(res, 401, { error: 'bad token' });
+        let roots = null;
+        try { roots = url.searchParams.has('roots') ? JSON.parse(url.searchParams.get('roots')) : null; } catch { /* ignore */ }
+        return send(res, 200, await chat.acpClaim(who.id, { roots, wait: Number(url.searchParams.get('wait')) || 0 }));
       }
       if (path === '/api/manager/launch/done' && req.method === 'POST') {
         const who = await tokenUser(req, users);

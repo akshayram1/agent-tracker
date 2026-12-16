@@ -20,6 +20,7 @@ const MAX_PENDING = 3;
 const LAUNCHES_PER_HOUR = 6;           // new sessions the manager may start in an hour
 const OPEN_LAUNCHES = 3;               // and how many may be on their way at once
 const LAUNCH_TTL_MS = 2 * 60_000;      // a launch a Mac claimed but never reported goes back to the queue
+const ACP_FRESH_MS = 45_000;            // the ACP runner on your Mac asks for work every few seconds; silent for longer = not running
 const BIND_MS = 15 * 60_000;           // a started session must report in within this time to be linked to its launch
 const MAX_SEND = 4000;
 const MAX_AUTO = 8;                    // autopilot: reports from one started session the manager answers on its own before it asks you
@@ -39,7 +40,7 @@ export class ManagerChat {
     const rows = await this.db.query(
       `SELECT t.id, t.role, t.text, t.at, t.status, t.note, t.actions, t.session_id, s.cwd FROM (SELECT * FROM manager_chat WHERE user_id = $1 ORDER BY id DESC LIMIT $2) t
          LEFT JOIN sessions s ON s.id = t.session_id ORDER BY t.id`, [uid, limit]);
-    const [m] = await this.db.query('SELECT mac_seen_at FROM manager_settings WHERE user_id = $1', [uid]);
+    const [m] = await this.db.query('SELECT mac_seen_at, acp_seen_at FROM manager_settings WHERE user_id = $1', [uid]);
     const now = Date.now();
     const messages = rows.map((r) => ({ id: Number(r.id), role: r.role, text: r.text, at: r.at, status: r.status || null, note: r.note || '',
       actions: r.actions ? JSON.parse(r.actions) : [], ...(r.role === 'session' ? { session: r.session_id, project: basename(r.cwd || '') || 'session' } : {}) }));
@@ -47,6 +48,7 @@ export class ManagerChat {
       messages,
       busy: messages.some((x) => (x.role === 'user' || x.role === 'session') && (x.status === 'pending' || x.status === 'working')),
       macListening: Boolean(m?.mac_seen_at) && now - m.mac_seen_at < MAC_FRESH_MS,
+      acpRunner: Boolean(m?.acp_seen_at) && now - m.acp_seen_at < ACP_FRESH_MS,
       managed: (await this.manager.managedIds(uid)).size,
     };
   }
@@ -75,7 +77,7 @@ export class ManagerChat {
     await this.db.query(`UPDATE manager_launches SET status = 'pending', claimed_at = NULL WHERE user_id = $1 AND status = 'claimed' AND claimed_at < $2`, [uid, now - LAUNCH_TTL_MS]);
     const launches = (await this.db.query(
       `UPDATE manager_launches SET status = 'claimed', claimed_at = $2
-        WHERE id IN (SELECT id FROM manager_launches WHERE user_id = $1 AND status = 'pending' ORDER BY id LIMIT 2)
+        WHERE id IN (SELECT id FROM manager_launches WHERE user_id = $1 AND status = 'pending' AND engine = 'terminal' ORDER BY id LIMIT 2)
         RETURNING id, folder, prompt`, [uid, now])).map((l) => ({ id: Number(l.id), folder: l.folder, prompt: l.prompt }));
     await this.db.query(`UPDATE manager_chat SET status = 'pending', claimed_at = NULL WHERE user_id = $1 AND role IN ('user', 'session') AND status = 'working' AND claimed_at < $2`, [uid, now - WORK_TTL_MS]);
     // a message the manager queued for a window that never took it (the window was idle): run it in the background instead
@@ -168,7 +170,7 @@ export class ManagerChat {
   }
 
   /** Ask your Mac to open a new Claude Code window in a folder it allows, with a first instruction. */
-  async startSession(uid, folder, prompt, goal = '') {
+  async startSession(uid, folder, prompt, goal = '', agent = 'claude') {
     const settings = await this.manager.settings(uid);
     if (!settings.spawn) throw err(403, 'starting sessions is switched off in the Manager tab');
     const f = String(folder ?? '').trim().replace(/\/+$/, '');
@@ -179,13 +181,19 @@ export class ManagerChat {
     if (!text) throw err(400, 'say what the new session should do');
     if (text.length > MAX_SEND) throw err(400, 'that instruction is too long');
     const now = Date.now();
+    const who = String(agent || 'claude').toLowerCase();
+    if (who !== 'claude' && who !== 'codex') throw err(400, 'the manager can start Claude or Codex sessions');
+    const [seen] = await this.db.query('SELECT acp_seen_at FROM manager_settings WHERE user_id = $1', [uid]);
+    const acp = Boolean(seen?.acp_seen_at) && now - seen.acp_seen_at < ACP_FRESH_MS;
+    if (who === 'codex' && !acp) throw err(409, 'Codex sessions need the ACP runner on your Mac, and it is not running (start it: agent-cal.sh acp-runner)');
     const [c] = await this.db.query(
       `SELECT COUNT(*) FILTER (WHERE at > $2)::int AS hour, COUNT(*) FILTER (WHERE status IN ('pending', 'claimed'))::int AS open FROM manager_launches WHERE user_id = $1`, [uid, now - 3600_000]);
     if (c.hour >= LAUNCHES_PER_HOUR) throw err(429, `at most ${LAUNCHES_PER_HOUR} new sessions an hour`);
     if (c.open >= OPEN_LAUNCHES) throw err(429, 'other sessions are still starting');
     const [row] = await this.db.query(
-      `INSERT INTO manager_launches (user_id, folder, prompt, at, goal) VALUES ($1, $2, $3, $4, $5) RETURNING id`, [uid, f, text, now, clip(goal, MAX_TEXT) || null]);
-    return { text: `Starting Claude in ${f}`, launch: Number(row.id) };
+      `INSERT INTO manager_launches (user_id, folder, prompt, at, goal, engine, agent) VALUES ($1, $2, $3, $4, $5, $6, $7) RETURNING id`,
+      [uid, f, text, now, clip(goal, MAX_TEXT) || null, acp ? 'acp' : 'terminal', who]);
+    return { text: `Starting ${who === 'codex' ? 'Codex' : 'Claude'} in ${f}${acp ? ' (ACP, no window)' : ''}`, launch: Number(row.id) };
   }
 
   /** Send the next instruction to a conversation the manager works on (into its window if it is busy, else in the background). */
@@ -199,9 +207,33 @@ export class ManagerChat {
     if (body.length > MAX_SEND) throw err(400, 'that message is too long');
     const s = (await this.tracker.sessions(uid, Date.now(), 14 * 24 * 3600 * 1000)).find((x) => x.id === sid);
     const live = s?.agent === 'claude' && (forceLive || ['running', 'waiting'].includes(s?.state));
+    const acp = await this.inbox.isAcp(uid, sid);       // a session the ACP runner owns takes it as its next prompt
     await this.inbox.reply(uid, sid, `${MGR_PREFIX}${body}`, live ? 'live' : 'background');
     await this.manager.note(uid, sid, 'sent', `Told it: ${clip(body, 400)}`);
-    return { text: `Sent to ${s?.project || 'the session'} ${forceLive ? '(into its window)' : live ? '(its window picks it up when it stops)' : '(in the background)'}` };
+    return { text: `Sent to ${s?.project || 'the session'} ${acp ? '(as its next prompt, over ACP)' : forceLive ? '(into its window)' : live ? '(its window picks it up when it stops)' : '(in the background)'}` };
+  }
+
+  /**
+   * The ACP runner on your Mac asks for work: sessions to start (folders it must check itself) and instructions for the
+   * sessions it owns. Held open up to `wait` seconds so a new instruction arrives at once. Also tells the hub the runner is alive.
+   */
+  async acpClaim(uid, { roots = null, wait = 0 } = {}) {
+    const r = Array.isArray(roots) ? JSON.stringify(roots.filter((x) => typeof x === 'string' && x.startsWith('/')).slice(0, 20).map((x) => clip(x, 300))) : null;
+    const end = Date.now() + Math.min(Math.max(Number(wait) || 0, 0), 20) * 1000;
+    for (;;) {
+      const now = Date.now();
+      await this.db.query(
+        `INSERT INTO manager_settings (user_id, acp_seen_at, mac_roots) VALUES ($1, $2, $3)
+         ON CONFLICT (user_id) DO UPDATE SET acp_seen_at = EXCLUDED.acp_seen_at, mac_roots = COALESCE(EXCLUDED.mac_roots, manager_settings.mac_roots)`, [uid, now, r]);
+      await this.db.query(`UPDATE manager_launches SET status = 'pending', claimed_at = NULL WHERE user_id = $1 AND status = 'claimed' AND engine = 'acp' AND claimed_at < $2`, [uid, now - LAUNCH_TTL_MS]);
+      const launches = (await this.db.query(
+        `UPDATE manager_launches SET status = 'claimed', claimed_at = $2
+          WHERE id IN (SELECT id FROM manager_launches WHERE user_id = $1 AND status = 'pending' AND engine = 'acp' ORDER BY id LIMIT 2)
+          RETURNING id, folder, prompt, agent`, [uid, now])).map((l) => ({ id: Number(l.id), folder: l.folder, prompt: l.prompt, agent: l.agent }));
+      const prompts = await this.inbox.acpClaim(uid);
+      if (launches.length || prompts.length || Date.now() >= end) return { launches, prompts };
+      await new Promise((ok) => setTimeout(ok, 1000));
+    }
   }
 
   /** Your Mac reports whether the window opened. */
@@ -230,10 +262,10 @@ export class ManagerChat {
 
   async launches(uid) {
     return (await this.db.query(
-      `SELECT l.id, l.folder, l.prompt, l.status, l.note, l.at, l.session_id, l.auto AS l_auto, l.auto_turns, ms.goal, ms.goal_status, ms.goal_auto, ms.goal_turns, ms.goal_note
+      `SELECT l.id, l.folder, l.prompt, l.status, l.note, l.at, l.session_id, l.engine, l.agent, l.auto AS l_auto, l.auto_turns, ms.goal, ms.goal_status, ms.goal_auto, ms.goal_turns, ms.goal_note
          FROM manager_launches l LEFT JOIN manager_sessions ms ON ms.user_id = l.user_id AND ms.session_id = l.session_id
         WHERE l.user_id = $1 ORDER BY l.id DESC LIMIT 10`, [uid]))
-      .map((l) => ({ id: Number(l.id), folder: l.folder, prompt: clip(l.prompt, 200), status: l.status, note: l.note || '', at: l.at, session: l.session_id,
+      .map((l) => ({ id: Number(l.id), folder: l.folder, prompt: clip(l.prompt, 200), engine: l.engine, agent: l.agent, status: l.status, note: l.note || '', at: l.at, session: l.session_id,
         auto: Boolean(l.goal ? l.goal_auto : l.l_auto), turns: Number(l.goal ? l.goal_turns : l.auto_turns) || 0, maxTurns: MAX_AUTO,
         goalStatus: l.goal ? (l.goal_status || 'active') : null, goalNote: l.goal_note || '' }));
   }
@@ -348,7 +380,7 @@ export class ManagerChat {
         await this.manager.deleteRule(uid, Number(a.id));
         return { type, ok: true, text: `Deleted rule ${Number(a.id)}` };
       }
-      if (type === 'start_session') return { type, ok: true, ...(await this.startSession(uid, a.folder, a.prompt, ctx.goal)) };
+      if (type === 'start_session') return { type, ok: true, ...(await this.startSession(uid, a.folder, a.prompt, ctx.goal, a.agent)) };
       if (type === 'send') return { type, ok: true, ...(await this.sendTo(uid, a.session, a.text)) };
       if (type === 'set_goal') {
         const r = await this.setGoalFor(uid, a.session, a.goal);
